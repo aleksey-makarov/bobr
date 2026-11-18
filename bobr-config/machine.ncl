@@ -12,13 +12,11 @@ let modules = [
   fun { config, .. } => { definitions.kernel_args = config.settings.boot.extra_kernel_args },
 ]
 in
-let evaluate_machine = fun user_definitions =>
-  core.evalModules (modules @ [ fun _ => { definitions = user_definitions }])
-in
-let saved = evaluate_machine (import "machine.toml") in
 {
-  config = saved.config,
-  options = saved.options,
-  # Accept the full set of user definitions from an in-memory edit session.
-  evaluate | not_exported = evaluate_machine,
+  evaluate = fun user_definitions =>
+    let result = core.evalModules (modules @ [ fun _ => { definitions = user_definitions }]) in
+    {
+      config = result.config,
+      options.settings = result.options.settings,
+    },
 }

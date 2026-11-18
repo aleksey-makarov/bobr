@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+import argparse
+import copy
+import curses
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import tomllib
+
+ENTER = ("\n", "\r", curses.KEY_ENTER)
+MISSING = object()
+
+
+def nickel_export(source, *args):
+    result = subprocess.run(
+        ["nickel", "export", "--color", "never", *args],
+        input=source, capture_output=True, text=True,
+    )
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or f"Nickel exited with status {result.returncode}")
+    return result.stdout
+
+
+def nickel_string(value):
+    escapes = {'"': '\\"', '\\': '\\\\', '%': '\\%'}
+    contents = "".join(
+        f"\\x{ord(char):02x}" if ord(char) < 32 else escapes.get(char, char)
+        for char in value
+    )
+    return f'"{contents}"'
+
+
+def evaluate(entry, definitions, *args):
+    with tempfile.TemporaryDirectory(prefix="bobr-config-") as directory:
+        values = Path(directory) / "definitions.json"
+        values.write_text(json.dumps(definitions), encoding="utf-8")
+        program = (
+            f"(import {nickel_string(str(entry))}).evaluate "
+            f"(import {nickel_string(str(values))})"
+        )
+        return nickel_export(program, *args)
+
+
+def load_values(path):
+    try:
+        with path.open("rb") as file:
+            return tomllib.load(file)
+    except FileNotFoundError:
+        return {}
+
+
+def save_values(path, definitions):
+    toml = nickel_export(json.dumps(definitions), "--stdin-format", "json", "--format", "toml")
+    file = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
+    )
+    temporary = Path(file.name)
+    try:
+        with file:
+            file.write(toml)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def get_path(record, path):
+    for key in path:
+        if not isinstance(record, dict) or key not in record:
+            return MISSING
+        record = record[key]
+    return record
+
+
+def set_path(record, path, value):
+    parent = record
+    for key in path[:-1]:
+        parent = parent.setdefault(key, {})
+    parent[path[-1]] = value
+
+
+def remove_path(record, path):
+    if len(path) == 1:
+        del record[path[0]]
+    else:
+        child = record[path[0]]
+        remove_path(child, path[1:])
+        if not child:
+            del record[path[0]]
+
+
+def is_option(node):
+    return isinstance(node.get("description"), str)
+
+
+def line(screen, row, content, style=0):
+    height, width = screen.getmaxyx()
+    if 0 <= row < height and width > 1:
+        printable = "".join(char if char.isprintable() else " " for char in content)
+        try:
+            screen.addnstr(row, 0, printable, width - 1, style)
+        except curses.error:
+            pass  # The terminal can resize between measuring and drawing.
+
+
+def viewport(screen, title, content):
+    offset = 0
+    while True:
+        height, width = screen.getmaxyx()
+        rows = max(1, height - 2)
+        lines = [
+            wrapped
+            for source_line in content.splitlines()
+            for wrapped in (textwrap.wrap(source_line, max(1, width - 2),
+                                          replace_whitespace=False) or [""])
+        ]
+        offset = min(offset, max(0, len(lines) - rows))
+        screen.erase()
+        line(screen, 0, title, curses.A_BOLD)
+        for row, text in enumerate(lines[offset:offset + rows], 1):
+            line(screen, row, text)
+        line(screen, height - 1, "Up/Down or PgUp/PgDn to scroll | Esc or Enter to return")
+        key = screen.get_wch()
+        if key in (*ENTER, "\x1b", "q"):
+            return
+        if key in (curses.KEY_UP, curses.KEY_PPAGE):
+            offset = max(0, offset - (rows if key == curses.KEY_PPAGE else 1))
+        if key in (curses.KEY_DOWN, curses.KEY_NPAGE):
+            offset += rows if key == curses.KEY_NPAGE else 1
+
+
+def edit_text(screen, title, value, kind):
+    text = value if kind == "string" else json.dumps(value, ensure_ascii=False)
+    cursor = len(text)
+    while True:
+        _, width = screen.getmaxyx()
+        start = max(0, cursor - max(1, width - 3))
+        screen.erase()
+        line(screen, 0, title, curses.A_BOLD)
+        line(screen, 1, "Edit a JSON value" if kind in ("list", "attrs") else "Edit the value")
+        before, after = text[start:cursor], text[cursor:]
+        position = min(len(before), max(0, width - 2))
+        line(screen, 3, before + (after or " "))
+        try:
+            screen.chgat(3, position, 1, curses.A_REVERSE)
+        except curses.error:
+            pass
+        line(screen, 5, "Enter to apply | Esc to cancel | Ctrl-U to clear")
+        key = screen.get_wch()
+        if key == "\x1b":
+            return MISSING
+        if key in ENTER:
+            return text if kind == "string" else json.loads(text)
+        if key == curses.KEY_LEFT:
+            cursor = max(0, cursor - 1)
+        elif key == curses.KEY_RIGHT:
+            cursor = min(len(text), cursor + 1)
+        elif key == curses.KEY_HOME:
+            cursor = 0
+        elif key == curses.KEY_END:
+            cursor = len(text)
+        elif key in (curses.KEY_BACKSPACE, "\x7f", "\b") and cursor:
+            text = text[:cursor - 1] + text[cursor:]
+            cursor -= 1
+        elif key == curses.KEY_DC:
+            text = text[:cursor] + text[cursor + 1:]
+        elif key == "\x15":
+            text, cursor = "", 0
+        elif isinstance(key, str) and key.isprintable():
+            text = text[:cursor] + key + text[cursor:]
+            cursor += 1
+
+
+def edit(screen, entry, values_path, initial):
+    try:
+        curses.curs_set(0)
+    except curses.error:
+        pass
+    definitions = initial
+    result = json.loads(evaluate(entry, definitions))
+    path = ()
+    selected = 0
+    while True:
+        branch = get_path(result["options"], path)
+        while branch is MISSING or is_option(branch):
+            path = path[:-1]
+            branch = get_path(result["options"], path)
+            selected = 0
+        names = list(branch)
+        selected = min(selected, max(0, len(names) - 1))
+        dirty = definitions != initial
+        height, _ = screen.getmaxyx()
+        rows = max(1, height - 4)
+        start = max(0, selected - rows + 1)
+        screen.erase()
+        title = " / ".join((entry.stem, *path))
+        line(screen, 0, title + (" *" if dirty else ""), curses.A_BOLD)
+        for index, name in enumerate(names[start:start + rows], start):
+            node = branch[name]
+            text = f"{name}  >"
+            if is_option(node):
+                option_path = (*path, name)
+                value = get_path(result["config"], option_path)
+                explicit = get_path(definitions, option_path) is not MISSING
+                text = f"{name} = {json.dumps(value, ensure_ascii=False)}"
+                if not explicit:
+                    text += "  (inherited)"
+            line(screen, index - start + 2, text, curses.A_REVERSE if index == selected else 0)
+        line(screen, height - 2, "Enter: open/edit | Esc: back | r: reset | ?: help | p: preview")
+        line(screen, height - 1, "s: save and exit | q: quit")
+        key = screen.get_wch()
+
+        if key == "q":
+            if not dirty:
+                return
+            line(screen, height - 1, "Discard unsaved changes? [y/N]")
+            screen.clrtoeol()
+            if screen.get_wch() in ("y", "Y"):
+                return
+        elif key == "s":
+            try:
+                save_values(values_path, definitions)
+            except (OSError, ValueError) as error:
+                viewport(screen, "Could not save values", str(error))
+            else:
+                return
+        elif key == "p":
+            viewport(screen, "Resolved configuration", json.dumps(result["config"], indent=2, ensure_ascii=False))
+        elif key in ("\x1b", curses.KEY_LEFT) and path:
+            path = path[:-1]
+            selected = 0
+        elif key == curses.KEY_UP:
+            selected = max(0, selected - 1)
+        elif key == curses.KEY_DOWN:
+            selected = min(max(0, len(names) - 1), selected + 1)
+        elif names:
+            name = names[selected]
+            node = branch[name]
+            option_path = (*path, name)
+            if not is_option(node):
+                if key in (*ENTER, curses.KEY_RIGHT):
+                    path = option_path
+                    selected = 0
+                continue
+            if key == "?":
+                viewport(screen, ".".join(option_path), node["description"])
+            elif key in (*ENTER, " ", "r"):
+                candidate = copy.deepcopy(definitions)
+                kind = node["type"]["kind"]
+                try:
+                    if key == "r":
+                        if get_path(definitions, option_path) is MISSING:
+                            continue
+                        remove_path(candidate, option_path)
+                    else:
+                        value = get_path(result["config"], option_path)
+                        if key == " " and kind != "bool":
+                            continue
+                        replacement = not value if kind == "bool" else edit_text(
+                            screen, ".".join(option_path), value, kind
+                        )
+                        if replacement is MISSING:
+                            continue
+                        set_path(candidate, option_path, replacement)
+                    next_result = json.loads(evaluate(entry, candidate))
+                except ValueError as error:
+                    viewport(screen, "Invalid value", str(error))
+                else:
+                    definitions, result = candidate, next_result
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Edit the user values of a Nickel configuration.")
+    parser.add_argument("entry", type=Path, help="Nickel entry file")
+    parser.add_argument("--export", action="store_true", help="Print the resolved configuration as JSON")
+    args = parser.parse_args()
+    entry = args.entry.absolute()
+    if entry.suffix != ".ncl":
+        parser.error("entry must be a .ncl file")
+    values_path = entry.with_suffix(".toml")
+    try:
+        definitions = load_values(values_path)
+        if args.export:
+            sys.stdout.write(evaluate(entry, definitions, "--field", "config"))
+        else:
+            curses.wrapper(edit, entry, values_path, definitions)
+    except (OSError, ValueError, TypeError, curses.error) as error:
+        sys.stderr.write(f"configure: {error}\n")
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
