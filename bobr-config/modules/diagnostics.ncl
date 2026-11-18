@@ -1,21 +1,18 @@
-let Diagnostics = {
-  enable | Bool | default = false,
-  verbose_boot | Bool | default = false,
-}
-in
-{
-  settings.diagnostics | Diagnostics = {},
-  contributions.diagnostics =
-    let diagnostics = settings.diagnostics in
-    {
-      packages = if diagnostics.enable then ["iproute2", "procps_ng", "vim"] else [],
+fun { config, lib } =>
+  let diagnostics = config.settings.diagnostics in
+  {
+    options.settings.diagnostics = {
+      enable = lib.mkOption { contract = Bool, default = false },
+      verbose_boot = lib.mkOption { contract = Bool, default = false },
+    },
+    definitions = {
+      packages = lib.mkIf diagnostics.enable ["iproute2", "procps_ng", "vim"],
       kernel_args =
-        if diagnostics.verbose_boot then
+        lib.mkIf
+          diagnostics.verbose_boot
           [
             "systemd.log_level=debug",
             "systemd.show_status=1",
-          ]
-        else
-          [],
+          ],
     },
-}
+  }
