@@ -2,9 +2,24 @@ fun { config, lib } =>
   let weston = config.settings.weston in
   {
     options.settings.weston = {
-      enable = lib.mkOption { contract = Bool, default = false },
-      cursor_size = lib.mkOption { contract = std.number.Nat, default = 16 },
-      cursor_theme = lib.mkOption { contract = String, default = "Bibata-Modern-Classic" },
+      enable =
+        lib.mkOption {
+          type = lib.types.bool,
+          default = false,
+          description = "Include the Weston compositor and generate its configuration.",
+        },
+      cursor_size =
+        lib.mkOption {
+          type = lib.types.nat,
+          default = 16,
+          description = "Size of the Weston cursor, in pixels.",
+        },
+      cursor_theme =
+        lib.mkOption {
+          type = lib.types.string,
+          default = "Bibata-Modern-Classic",
+          description = "Name of the cursor theme used by Weston.",
+        },
     },
     definitions = {
       packages = lib.mkIf weston.enable ["weston"],

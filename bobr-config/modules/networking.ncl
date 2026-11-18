@@ -2,10 +2,30 @@ fun { config, lib } =>
   let network = config.settings.networking in
   {
     options.settings.networking = {
-      enable = lib.mkOption { contract = Bool, default = true },
-      interface = lib.mkOption { contract = String, default = "eth0" },
-      dhcp = lib.mkOption { contract = Bool, default = true },
-      dns_servers = lib.mkOption { contract = Array String, default = [] },
+      enable =
+        lib.mkOption {
+          type = lib.types.bool,
+          default = true,
+          description = "Enable systemd-networkd and systemd-resolved in the guest.",
+        },
+      interface =
+        lib.mkOption {
+          type = lib.types.string,
+          default = "eth0",
+          description = "Name of the guest interface managed by systemd-networkd.",
+        },
+      dhcp =
+        lib.mkOption {
+          type = lib.types.bool,
+          default = true,
+          description = "Obtain network configuration using DHCP.",
+        },
+      dns_servers =
+        lib.mkOption {
+          type = lib.types.listOf lib.types.string,
+          default = [],
+          description = "Static DNS servers. An empty list leaves DNS selection to the network configuration.",
+        },
     },
     definitions = {
       enabled_units = lib.mkIf network.enable ["systemd-networkd.service", "systemd-resolved.service"],

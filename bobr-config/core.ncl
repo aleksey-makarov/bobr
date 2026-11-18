@@ -4,10 +4,40 @@ let Module = {
 }
 in
 
-let mkOption = fun spec => 'ModuleOption spec in
+let types = {
+  bool = { shape = { kind = "bool" }, contract = Bool },
+  string = { shape = { kind = "string" }, contract = String },
+  nat = { shape = { kind = "nat" }, contract = std.number.Nat },
+  listOf = fun item_type =>
+    {
+      shape = { kind = "list", element = item_type.shape },
+      contract = Array item_type.contract,
+    },
+  attrsOf = fun value_type =>
+    {
+      shape = { kind = "attrs", element = value_type.shape },
+      contract = { _ | value_type.contract },
+    },
+  refine = fun base constraint =>
+    {
+      shape = base.shape,
+      contract = std.contract.all_of [base.contract, constraint],
+    },
+}
+in
+
+let Option = {
+  type,
+  description | String,
+  default | optional,
+  merge | optional,
+}
+in
+let mkOption = fun spec => 'ModuleOption (spec | Option) in
 let mkIf = fun condition value => 'ModuleIf { include condition, include value } in
 let mkOverride = fun rank value => 'ModuleOverride { include rank, include value } in
 let helpers = {
+  include types,
   include mkOption,
   include mkIf,
   include mkOverride,
@@ -51,7 +81,7 @@ let resolve_option = fun path spec definitions =>
       else
         std.array.fold_left (&) (std.array.first values) (std.array.drop_first values)
   in
-  value | spec.contract
+  value | spec.type.contract
 in
 
 let rec resolve_options = fun path options definitions =>
@@ -82,13 +112,28 @@ let rec resolve_options = fun path options definitions =>
       options
 in
 
+let rec describe_options = fun options =>
+  std.record.map
+    (fun _ option =>
+      option
+      |> match {
+        'ModuleOption spec => { type = spec.type.shape, description = spec.description },
+        _ => describe_options option,
+      }
+    )
+    options
+in
+
 let evalModules = fun modules =>
-  let rec final =
-    let parts = std.array.map (fun module => (module { config = final, lib = helpers }) | Module) modules in
-    let options = std.array.fold_left (fun options part => options & part.options) {} parts in
+  let rec result =
+    let parts = std.array.map (fun module => (module { config = result.config, lib = helpers }) | Module) modules in
+    let declarations = std.array.fold_left (fun options part => options & part.options) {} parts in
     let definitions = std.array.map (fun part => part.definitions) parts in
-    resolve_options [] options definitions
+    {
+      config = resolve_options [] declarations definitions,
+      options = describe_options declarations,
+    }
   in
-  final
+  result
 in
 { include evalModules }

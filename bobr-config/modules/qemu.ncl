@@ -1,11 +1,22 @@
 fun { config, lib } =>
   {
     options = {
-      settings.qemu.vcpus = lib.mkOption { contract = std.number.Nat, default = 2 },
-      settings.qemu.memory_mib = lib.mkOption { contract = std.number.Nat, default = 1024 },
+      settings.qemu.vcpus =
+        lib.mkOption {
+          type = lib.types.nat,
+          default = 2,
+          description = "Number of virtual CPUs allocated to the QEMU guest.",
+        },
+      settings.qemu.memory_mib =
+        lib.mkOption {
+          type = lib.types.nat,
+          default = 1024,
+          description = "Memory allocated to the QEMU guest, in MiB.",
+        },
       settings.boot.kernel_args =
         lib.mkOption {
-          contract = Array String,
+          type = lib.types.listOf lib.types.string,
+          description = "Base kernel arguments supplied by the QEMU profile.",
           default = [
             "root=/dev/vda",
             "ro",
@@ -15,12 +26,18 @@ fun { config, lib } =>
             "net.ifnames=0",
           ],
         },
-      settings.boot.extra_kernel_args = lib.mkOption { contract = Array String, default = [] },
+      settings.boot.extra_kernel_args =
+        lib.mkOption {
+          type = lib.types.listOf lib.types.string,
+          default = [],
+          description = "Machine-specific kernel arguments, appended after module contributions.",
+        },
       kernel_args =
         lib.mkOption {
-          contract = Array String,
+          type = lib.types.listOf lib.types.string,
           default = [],
           merge = std.array.flat_map (fun args => args),
+          description = "Complete kernel command line arguments in contribution order.",
         },
     },
     definitions.kernel_args = config.settings.boot.kernel_args,

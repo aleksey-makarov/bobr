@@ -2,9 +2,24 @@ fun { config, lib } =>
   let ssh = config.settings.openssh in
   {
     options.settings.openssh = {
-      enable = lib.mkOption { contract = Bool, default = false },
-      open_firewall = lib.mkOption { contract = Bool, default = true },
-      ports = lib.mkOption { contract = Array std.number.Nat, default = [22] },
+      enable =
+        lib.mkOption {
+          type = lib.types.bool,
+          default = false,
+          description = "Enable the OpenSSH server in the guest.",
+        },
+      open_firewall =
+        lib.mkOption {
+          type = lib.types.bool,
+          default = true,
+          description = "Allow incoming connections to the OpenSSH server through the firewall.",
+        },
+      ports =
+        lib.mkOption {
+          type = lib.types.listOf lib.types.nat,
+          default = [22],
+          description = "TCP ports on which the OpenSSH server listens.",
+        },
     },
     definitions = {
       packages = lib.mkIf ssh.enable ["openssh"],
