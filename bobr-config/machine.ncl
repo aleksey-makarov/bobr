@@ -1,5 +1,5 @@
 let core = import "core.ncl" in
-core.evalModules [
+let modules = [
   import "modules/base.ncl",
   import "modules/qemu.ncl",
   import "modules/networking.ncl",
@@ -8,27 +8,17 @@ core.evalModules [
   import "modules/weston.ncl",
   import "modules/timesyncd.ncl",
   import "modules/diagnostics.ncl",
-  fun { config, .. } =>
-    {
-      definitions = {
-        settings.system.hostname = "bobr-lab",
-        settings.qemu.memory_mib = 2048,
-        settings.boot.extra_kernel_args = ["panic=5", "loglevel=5"],
-
-        kernel_args = config.settings.boot.extra_kernel_args,
-
-        settings.networking.dns_servers = ["9.9.9.9", "149.112.112.112"],
-        settings.openssh.enable = true,
-        settings.openssh.ports = [2222, 2200],
-        # The manual policy overlaps the ports opened by SSH and DHCP.
-        settings.firewall.tcp_ports = [2222, 8443],
-        settings.firewall.udp_ports = [546],
-
-        settings.weston.enable = true,
-        settings.weston.cursor_size = 24,
-        settings.timesyncd.servers = ["time.cloudflare.com", "time.google.com"],
-        settings.diagnostics.enable = true,
-        settings.diagnostics.verbose_boot = true,
-      },
-    },
+  # Append machine-specific kernel arguments after the module contributions.
+  fun { config, .. } => { definitions.kernel_args = config.settings.boot.extra_kernel_args },
 ]
+in
+let evaluate_machine = fun user_definitions =>
+  core.evalModules (modules @ [ fun _ => { definitions = user_definitions }])
+in
+let saved = evaluate_machine (import "machine.toml") in
+{
+  config = saved.config,
+  options = saved.options,
+  # Accept the full set of user definitions from an in-memory edit session.
+  evaluate | not_exported = evaluate_machine,
+}
