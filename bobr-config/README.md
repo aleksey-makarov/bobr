@@ -2,15 +2,18 @@
 
 A terminal configuration editor for Nickel module sets.
 
-Run `./configure machine.ncl` with Python 3.11 or newer and `nickel` on
-`PATH`. Use the arrow keys and Enter to navigate and edit. Press `r` to
-reset the selected option, `?` for its description, `p` to preview the
-resolved configuration, `s` to save and exit, or `q` to quit.
+Run `cargo run --locked -- machine.ncl` from this directory. Use the arrow
+keys to select an option and Enter to focus its editor or apply an edit.
+Enter lists and maps as JSON. Use the Reset button to remove the selected
+user value. Press F5 to preview the resolved configuration, F2 to save and
+exit, or F10 to quit.
 
-Run `./export-machine.sh` to export the example machine to `machine.json`.
+The Rust CLI embeds Nickel. To print the resolved JSON without opening the
+editor, run `cargo run --locked -- --export machine.ncl`.
 
-The Rust CLI embeds Nickel. To export with it, run
-`cargo run -- --export machine.ncl` from this directory.
+The Python prototype is available as `./configure machine.ncl` with Python
+3.11 or newer and `nickel` on `PATH`. Its export wrapper is
+`./export-machine.sh`.
 
 ## Configuration interface
 
