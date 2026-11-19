@@ -36,8 +36,10 @@ fun { config, lib } =>
         lib.mkOption {
           type = lib.types.listOf lib.types.string,
           default = [],
-          merge = std.array.flat_map (fun args => args),
-          description = "Complete kernel command line arguments in contribution order.",
+          merge = fun contributions =>
+            std.array.flat_map (fun args => args) contributions
+            @ config.settings.boot.extra_kernel_args,
+          description = "Kernel arguments from modules, followed by machine-specific arguments.",
         },
     },
     definitions.kernel_args = config.settings.boot.kernel_args,

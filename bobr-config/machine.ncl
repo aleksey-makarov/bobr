@@ -8,8 +8,6 @@ let modules = [
   import "modules/weston.ncl",
   import "modules/timesyncd.ncl",
   import "modules/diagnostics.ncl",
-  # Append machine-specific kernel arguments after the module contributions.
-  fun { config, .. } => { definitions.kernel_args = config.settings.boot.extra_kernel_args },
 ]
 in
 {
