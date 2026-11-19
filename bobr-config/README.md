@@ -9,6 +9,9 @@ resolved configuration, `s` to save and exit, or `q` to quit.
 
 Run `./export-machine.sh` to export the example machine to `machine.json`.
 
+The Rust CLI embeds Nickel. To export with it, run
+`cargo run -- --export machine.ncl` from this directory.
+
 ## Configuration interface
 
 The editor takes a Nickel file such as `machine.ncl`. Importing that file must

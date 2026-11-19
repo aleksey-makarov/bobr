@@ -1,0 +1,8 @@
+[package]
+name = "bobr-config"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+nickel-lang = "2.2"
