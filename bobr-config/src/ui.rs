@@ -3,7 +3,10 @@ use cursive::align::HAlign;
 use cursive::event::Key;
 use cursive::theme::{BorderStyle, Color, ColorStyle, Effect, PaletteColor};
 use cursive::traits::*;
-use cursive::utils::{lines::simple::simple_prefix, markup::StyledString};
+use cursive::utils::{
+    lines::simple::{simple_prefix, simple_suffix},
+    markup::StyledString,
+};
 use cursive::view::Margins;
 use cursive::views::{
     Button, Canvas, Checkbox, Dialog, DummyView, EditView, LinearLayout, OnEventView, OnLayoutView,
@@ -222,16 +225,16 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
     siv.call_on_name("details", |view: &mut LinearLayout| *view = details);
 }
 
-fn footer(siv: &mut Cursive) {
+fn update_status(siv: &mut Cursive) {
     let state = siv.user_data::<Session>().unwrap();
     let status = if state.definitions == state.saved {
         "Saved"
     } else {
         "Modified"
     };
-    let text =
-        format!("{status}   Enter  Edit/Apply   Esc  Tree   F2  Save & generate   F10  Quit");
-    siv.call_on_name("footer", |view: &mut TextView| view.set_content(text));
+    siv.call_on_name("title", |view: &mut Canvas<&'static str>| {
+        *view.state_mut() = status;
+    });
 }
 
 fn refresh(siv: &mut Cursive, selected_path: &[String]) {
@@ -251,7 +254,7 @@ fn refresh(siv: &mut Cursive, selected_path: &[String]) {
     });
     let row = selected(siv);
     describe(siv, row.as_deref());
-    footer(siv);
+    update_status(siv);
 }
 
 fn change(siv: &mut Cursive, path: &[String], value: Option<Value>) -> bool {
@@ -411,11 +414,33 @@ pub fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
         .with_name("details")
         .full_screen()
         .max_height(9);
-    let title = TextView::new(title)
-        .style(Effect::Bold)
-        .h_align(HAlign::Center)
-        .no_wrap();
-    let footer = TextView::new("").with_name("footer");
+    let entry = title.to_owned();
+    let title = Canvas::new("Saved")
+        .with_draw(move |status, printer| {
+            let text = format!("{entry} — {status}");
+            let width = printer.size.x;
+            let text = if simple_suffix(&text, width).length == text.len() {
+                text
+            } else {
+                let suffix = simple_suffix(&text, width.saturating_sub(1));
+                format!("…{}", &text[text.len() - suffix.length..])
+            };
+            let line = StyledString::styled(text, Effect::Bold);
+            let column = HAlign::Center.get_offset(line.width(), width);
+            printer.print_styled((column, 0), &line);
+        })
+        .with_name("title");
+    // Non-breaking spaces keep each shortcut together when the footer wraps.
+    let footer = TextView::new(
+        [
+            "[Enter] Edit / Apply",
+            "[Esc] Back to tree",
+            "[F2] Save & generate",
+            "[F10] Quit",
+        ]
+        .map(|hint| hint.replace(' ', "\u{a0}"))
+        .join("    "),
+    );
     let margins = Margins::lrtb(2, 2, 0, 0);
     siv.add_fullscreen_layer(
         LinearLayout::vertical()
