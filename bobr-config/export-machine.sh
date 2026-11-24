@@ -40,13 +40,11 @@ try:
     result = subprocess.run(["nickel", "export"], input=expression, text=True, stdout=subprocess.PIPE)
     if result.returncode:
         sys.exit(result.returncode)
-    plan = json.loads(result.stdout)
+    outputs = json.loads(result.stdout)
     files = {}
     protected = [entry.resolve(), profile.resolve()]
-    for output in plan["files"]:
-        if not output["path"]:
-            raise ValueError("Output path is empty")
-        path = (Path(plan["work_dir"]) / output["path"]).resolve()
+    for output in outputs:
+        path = Path(output["path"]).resolve()
         if any(path.is_relative_to(other) or other.is_relative_to(path) for other in (*protected, *files)):
             raise ValueError(f"Conflicting destination: {path}")
         if path.is_dir():

@@ -27,7 +27,7 @@ Output = { path, format, content }
   including `meta.work_dir` and `meta.entry_path`. Each `type` has a `kind`
   of `bool`, `nat`, `string`, `list`, or `attrs`. Lists and maps also have
   an `element` type.
-- `outputs` describes the files to generate. Relative paths resolve against
-  `options.meta.work_dir.value`. The editor evaluates `content` at generation
-  time. Format `text` writes a string verbatim. Formats `json`, `toml`, and
-  `nickel` serialize the value.
+- `outputs` describes the files to generate. The project supplies an
+  absolute `path` for each file. The editor evaluates `content` at generation
+  time. Format `text` writes a string verbatim. Formats `json` and `toml`
+  serialize the value.

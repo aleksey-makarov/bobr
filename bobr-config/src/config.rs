@@ -15,12 +15,6 @@ pub struct Config {
 }
 
 #[derive(Deserialize)]
-struct Plan {
-    work_dir: PathBuf,
-    files: Vec<Output>,
-}
-
-#[derive(Deserialize)]
 struct Output {
     path: PathBuf,
     content: String,
@@ -70,7 +64,7 @@ impl Config {
     }
 
     pub fn save_and_generate(&self, definitions: &Value) -> Result<Vec<PathBuf>, String> {
-        let plan: Plan = serde_json::from_str(&evaluate_json(
+        let outputs: Vec<Output> = serde_json::from_str(&evaluate_json(
             &self.invocation(definitions, "runtime.plan result")?,
         )?)
         .map_err(|error| error.to_string())?;
@@ -81,13 +75,9 @@ impl Config {
         let toml = context.expr_to_toml(&value).map_err(nickel_error)?;
         let entry = destination(&self.entry)?;
         let profile = destination(&self.values)?;
-        let work_dir = self.work_dir.join(plan.work_dir);
         let mut files = Vec::<Output>::new();
-        for output in plan.files {
-            if output.path.as_os_str().is_empty() {
-                return Err("Output path is empty".into());
-            }
-            let path = destination(&work_dir.join(output.path))?;
+        for output in outputs {
+            let path = destination(&output.path)?;
             if [&entry, &profile]
                 .into_iter()
                 .chain(files.iter().map(|file| &file.path))

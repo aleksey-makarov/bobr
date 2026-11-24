@@ -125,10 +125,24 @@ let rec describe_options = fun options config =>
     options
 in
 
+let meta_options = {
+  work_dir =
+    mkOption {
+      type = types.string,
+      description = "Working directory for this configuration.",
+    },
+  entry_path =
+    mkOption {
+      type = types.string,
+      description = "Entry file path available to project rules.",
+    },
+}
+in
+
 let evalModules = fun modules =>
   let rec result =
     let parts = std.array.map (fun module => (module { config = result.config, lib = helpers }) | Module) modules in
-    let declarations = std.array.fold_left (fun options part => options & part.options) {} parts in
+    let declarations = std.array.fold_left (fun options part => options & part.options) { meta = meta_options } parts in
     let definitions = std.array.map (fun part => part.definitions) parts in
     {
       config = resolve_options [] declarations definitions,
