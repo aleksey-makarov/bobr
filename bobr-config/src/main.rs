@@ -7,24 +7,18 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(about = "Edit or export a Nickel configuration")]
+#[command(about = "Edit a Nickel configuration and generate its files")]
 struct Args {
-    /// Print the resolved configuration as JSON.
-    #[arg(long)]
-    export: bool,
-
     #[arg(value_name = "ENTRY.ncl")]
     entry: PathBuf,
 }
 
 fn run(args: Args) -> Result<(), String> {
     let config = Config::new(&args.entry)?;
-    if args.export {
-        println!("{}", config.export()?);
-        Ok(())
-    } else {
-        ui::run(config, &args.entry.to_string_lossy())
+    for path in ui::run(config, &args.entry.to_string_lossy())? {
+        println!("Wrote {}", path.display());
     }
+    Ok(())
 }
 
 fn main() -> ExitCode {

@@ -112,13 +112,14 @@ let rec resolve_options = fun path options definitions =>
       options
 in
 
-let rec describe_options = fun options =>
+let rec describe_options = fun options config =>
   std.record.map
-    (fun _ option =>
+    (fun name option =>
+      let current = std.record.get name config in
       option
       |> match {
-        'ModuleOption spec => { type = spec.type.shape, description = spec.description },
-        _ => describe_options option,
+        'ModuleOption spec => { type = spec.type.shape, description = spec.description, value = current },
+        _ => describe_options option current,
       }
     )
     options
@@ -131,7 +132,7 @@ let evalModules = fun modules =>
     let definitions = std.array.map (fun part => part.definitions) parts in
     {
       config = resolve_options [] declarations definitions,
-      options = describe_options declarations,
+      options = describe_options declarations result.config,
     }
   in
   result

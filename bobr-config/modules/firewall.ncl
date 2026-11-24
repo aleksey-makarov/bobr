@@ -1,9 +1,5 @@
 fun { config, lib } =>
-  let Port =
-    lib.types.refine
-      lib.types.nat
-      (std.contract.from_predicate (fun value => value >= 1 && value <= 65535))
-  in
+  let Port = (import "port-type.ncl") lib.types in
   let port_list = fun protocol =>
     lib.mkOption {
       type = lib.types.listOf Port,

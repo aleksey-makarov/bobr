@@ -1,5 +1,6 @@
 fun { config, lib } =>
   let ssh = config.settings.openssh in
+  let Port = (import "port-type.ncl") lib.types in
   {
     options.settings.openssh = {
       enable =
@@ -16,7 +17,7 @@ fun { config, lib } =>
         },
       ports =
         lib.mkOption {
-          type = lib.types.listOf lib.types.nat,
+          type = lib.types.listOf Port,
           default = [22],
           description = "TCP ports on which the OpenSSH server listens.",
         },

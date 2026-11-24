@@ -9,13 +9,10 @@ use cursive::views::{
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-#[derive(Deserialize)]
-struct Evaluation {
-    config: Value,
-    options: BTreeMap<String, Node>,
-}
+type Options = BTreeMap<String, Node>;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -27,6 +24,7 @@ enum Node {
 #[derive(Clone, Deserialize)]
 struct OptionSpec {
     description: String,
+    value: Value,
     #[serde(rename = "type")]
     value_type: OptionType,
 }
@@ -56,10 +54,11 @@ struct Session {
     config: Config,
     saved: Value,
     definitions: Value,
-    evaluation: Evaluation,
+    options: Options,
+    written: Vec<PathBuf>,
 }
 
-fn evaluate(config: &Config, definitions: &Value) -> Result<Evaluation, String> {
+fn evaluate(config: &Config, definitions: &Value) -> Result<Options, String> {
     serde_json::from_str(&config.evaluate(definitions)?).map_err(|error| error.to_string())
 }
 
@@ -121,10 +120,8 @@ fn selected(siv: &mut Cursive) -> Option<Arc<Row>> {
         .flatten()
 }
 
-fn input_value<'a>(state: &'a Session, path: &[String]) -> &'a Value {
-    lookup(&state.definitions, path)
-        .or_else(|| lookup(&state.evaluation.config, path))
-        .unwrap_or(&Value::Null)
+fn input_value<'a>(state: &'a Session, path: &[String], option: &'a OptionSpec) -> &'a Value {
+    lookup(&state.definitions, path).unwrap_or(&option.value)
 }
 
 fn edit_text(value: &Value, kind: Kind) -> String {
@@ -141,12 +138,12 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
         details.add_child(TextView::new(row.path.join(".")).style(cursive::theme::Effect::Bold));
         if let Some(spec) = &row.option {
             let state = siv.user_data::<Session>().unwrap();
-            let value = input_value(state, &row.path);
-            let effective = lookup(&state.evaluation.config, &row.path).unwrap_or(&Value::Null);
+            let value = input_value(state, &row.path, spec);
+            let effective = &spec.value;
             let origin = if lookup(&state.definitions, &row.path).is_some() {
                 "User value"
             } else {
-                "From modules"
+                "Default"
             };
             details.add_child(TextView::new(&spec.description));
             details.add_child(TextView::new(format!("\nEffective: {effective}\n{origin}")));
@@ -203,16 +200,15 @@ fn footer(siv: &mut Cursive) {
     } else {
         "Modified"
     };
-    let text = format!(
-        "{status}   Enter  Edit/Apply   Esc  Options   F2  Save & exit   F5  Preview   F10  Quit"
-    );
+    let text =
+        format!("{status}   Enter  Edit/Apply   Esc  Options   F2  Save & generate   F10  Quit");
     siv.call_on_name("footer", |view: &mut TextView| view.set_content(text));
 }
 
 fn refresh(siv: &mut Cursive, selected_path: &[String]) {
     let state = siv.user_data::<Session>().unwrap();
     let mut updated = SelectView::new();
-    append_rows(&mut updated, &state.evaluation.options, &[]);
+    append_rows(&mut updated, &state.options, &[]);
     siv.call_on_name("options", |view: &mut SelectView<Row>| {
         view.clear();
         for (label, row) in updated.iter() {
@@ -238,9 +234,9 @@ fn change(siv: &mut Cursive, path: &[String], value: Option<Value>) -> bool {
     }
     if candidate != state.definitions {
         match evaluate(&state.config, &candidate) {
-            Ok(evaluation) => {
+            Ok(options) => {
                 state.definitions = candidate;
-                state.evaluation = evaluation;
+                state.options = options;
             }
             Err(error) => {
                 show_error(siv, error);
@@ -260,9 +256,10 @@ fn show_error(siv: &mut Cursive, error: String) {
 
 fn draft(siv: &mut Cursive) -> Option<(Vec<String>, Result<Value, serde_json::Error>)> {
     let row = selected(siv)?;
-    let kind = row.option.as_ref()?.value_type.kind;
+    let option = row.option.as_ref()?;
+    let kind = option.value_type.kind;
     let state = siv.user_data::<Session>().unwrap();
-    let current = input_value(state, &row.path);
+    let current = input_value(state, &row.path, option);
     if kind == Kind::Bool {
         let before = current.as_bool().unwrap_or(false);
         let after = siv.call_on_name("value", |view: &mut Checkbox| view.is_checked())?;
@@ -301,23 +298,14 @@ fn reset(siv: &mut Cursive) {
 fn save(siv: &mut Cursive) {
     if apply(siv) {
         let state = siv.user_data::<Session>().unwrap();
-        match state.config.save(&state.definitions) {
-            Ok(()) => siv.quit(),
-            Err(error) => siv.add_layer(Dialog::info(format!("Could not save: {error}"))),
+        match state.config.save_and_generate(&state.definitions) {
+            Ok(written) => {
+                state.written = written;
+                siv.quit();
+            }
+            Err(error) => siv.add_layer(Dialog::info(format!("Could not generate: {error}"))),
         }
     }
-}
-
-fn preview(siv: &mut Cursive) {
-    let state = siv.user_data::<Session>().unwrap();
-    let content = serde_json::to_string_pretty(&state.evaluation.config).unwrap();
-    siv.add_fullscreen_layer(
-        Dialog::around(TextView::new(content).scrollable())
-            .title("Resolved configuration")
-            .button("Back", |s| {
-                s.pop_layer();
-            }),
-    );
 }
 
 fn quit(siv: &mut Cursive) {
@@ -335,15 +323,16 @@ fn quit(siv: &mut Cursive) {
     }
 }
 
-pub fn run(config: Config, title: &str) -> Result<(), String> {
+pub fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
     let definitions = config.load()?;
-    let evaluation = evaluate(&config, &definitions)?;
+    let options = evaluate(&config, &definitions)?;
     let mut siv = cursive::default();
     siv.set_user_data(Session {
         config,
         saved: definitions.clone(),
         definitions,
-        evaluation,
+        options,
+        written: Vec::new(),
     });
     let mut theme = siv.current_theme().clone();
     theme.shadow = false;
@@ -378,7 +367,6 @@ pub fn run(config: Config, title: &str) -> Result<(), String> {
             .child(TextView::new("").with_name("footer")),
     );
     siv.add_global_callback(Key::F2, save);
-    siv.add_global_callback(Key::F5, preview);
     siv.add_global_callback(Key::F10, quit);
     siv.add_global_callback(Key::Esc, |s| {
         if s.screen().len() > 1 {
@@ -389,5 +377,6 @@ pub fn run(config: Config, title: &str) -> Result<(), String> {
     });
     refresh(&mut siv, &[]);
     let _ = siv.focus_name("options");
-    siv.try_run().map_err(|error| error.to_string())
+    siv.try_run().map_err(|error| error.to_string())?;
+    Ok(siv.take_user_data::<Session>().unwrap().written)
 }
