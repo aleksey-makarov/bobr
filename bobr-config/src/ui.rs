@@ -328,7 +328,11 @@ fn reset(siv: &mut Cursive) {
 fn save(siv: &mut Cursive) {
     if apply(siv) {
         let state = siv.user_data::<Session>().unwrap();
-        match state.config.save_and_generate(&state.definitions) {
+        let profile_changed = state.definitions != state.saved;
+        match state
+            .config
+            .save_and_generate(&state.definitions, profile_changed)
+        {
             Ok(written) => {
                 state.written = written;
                 siv.quit();

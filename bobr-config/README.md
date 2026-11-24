@@ -2,12 +2,26 @@
 
 A terminal configuration editor and file generator for Nickel projects.
 
-Run `bobr-config project.ncl` to edit a configuration. **Save and generate**
-saves explicit edits to the sibling `project.values.toml` and writes the
-project's output files. Reset removes an explicit value.
+Run `bobr-config [--work-dir DIR] project.ncl` to edit a configuration.
+**Save and generate** writes the project's output files and saves edits to
+the sibling `project.values.toml` when its values change. Reset removes an
+explicit value.
 
-Run `./export-machine.sh [project.ncl]` to generate with standalone Nickel.
-The script uses the saved values, or module defaults if the file is absent.
+Run `./bobr-config.sh [--work-dir DIR] project.ncl` to generate with standalone
+Nickel using the saved values or, if the profile is missing, the defaults.
+
+Both commands resolve relative arguments from the launch directory.
+`--work-dir` sets the default for `meta.work_dir`. The launch directory
+supplies this default when the flag is omitted.
+
+Run the included example from the repository root with either command.
+
+```sh
+./configure --work-dir examples examples/machine.ncl
+./bobr-config.sh --work-dir examples examples/machine.ncl
+```
+
+Both commands write `machine.json` and `hostname.txt` in `examples/`.
 
 ## Nickel interface
 
@@ -33,11 +47,13 @@ Output = { path, format, content }
 - `outputs` describes the files to generate. The project supplies an
   absolute `path` for each file. The editor evaluates `content` at generation
   time. Format `text` writes a string verbatim. Formats `json` and `toml`
-  serialize the value.
+  serialize the value. A symbolic link at the output path is followed if
+  its target exists and replaced if its target is missing.
 
 ## Module library
 
-`machine.ncl` uses `core.evalModules` and exposes its entire option tree.
+[`examples/machine.ncl`](examples/machine.ncl) uses `core.evalModules` and
+exposes its entire option tree.
 It supplies the profile definitions as the last module. Modules declare
 options with `lib.mkOption`. Its optional `merge` function receives the
 values of active definitions at the winning priority, in module order.

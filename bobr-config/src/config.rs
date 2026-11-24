@@ -21,12 +21,13 @@ struct Output {
 }
 
 impl Config {
-    pub fn new(entry: &Path) -> Result<Self, String> {
-        if entry.extension().and_then(|ext| ext.to_str()) != Some("ncl") {
-            return Err("entry must be a .ncl file".into());
-        }
-        let work_dir = env::current_dir().map_err(|error| error.to_string())?;
-        let entry = work_dir.join(entry);
+    pub fn new(entry: &Path, work_dir: Option<&Path>) -> Result<Self, String> {
+        let launch_dir = env::current_dir().map_err(|error| error.to_string())?;
+        let entry = launch_dir.join(entry);
+        let work_dir = match work_dir {
+            Some(path) => launch_dir.join(path),
+            None => launch_dir,
+        };
         Ok(Self {
             values: entry.with_extension("values.toml"),
             entry,
@@ -63,16 +64,15 @@ impl Config {
         evaluate_json(&self.invocation(definitions, "result.options")?)
     }
 
-    pub fn save_and_generate(&self, definitions: &Value) -> Result<Vec<PathBuf>, String> {
+    pub fn save_and_generate(
+        &self,
+        definitions: &Value,
+        profile_changed: bool,
+    ) -> Result<Vec<PathBuf>, String> {
         let outputs: Vec<Output> = serde_json::from_str(&evaluate_json(
             &self.invocation(definitions, "runtime.plan result")?,
         )?)
         .map_err(|error| error.to_string())?;
-        let mut context = context();
-        let value = context
-            .eval_deep_for_export(&json_expression(definitions))
-            .map_err(nickel_error)?;
-        let toml = context.expr_to_toml(&value).map_err(nickel_error)?;
         let entry = destination(&self.entry)?;
         let profile = destination(&self.values)?;
         let mut files = Vec::<Output>::new();
@@ -96,10 +96,16 @@ impl Config {
                 profile.display()
             ));
         }
-        files.push(Output {
-            path: profile,
-            content: toml,
-        });
+        if profile_changed {
+            let mut context = context();
+            let value = context
+                .eval_deep_for_export(&json_expression(definitions))
+                .map_err(nickel_error)?;
+            files.push(Output {
+                path: profile,
+                content: context.expr_to_toml(&value).map_err(nickel_error)?,
+            });
+        }
 
         let staged = files
             .into_iter()

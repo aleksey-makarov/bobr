@@ -12,12 +12,24 @@ import sys
 from tempfile import NamedTemporaryFile
 
 directory = Path(sys.argv[1])
-parser = argparse.ArgumentParser(description="Generate files with standalone Nickel.")
-parser.add_argument("entry", nargs="?", default=directory / "machine.ncl", type=Path)
-entry = parser.parse_args(sys.argv[2:]).entry.absolute()
-if entry.suffix != ".ncl":
+parser = argparse.ArgumentParser(
+    prog="bobr-config.sh",
+    description="Generate files with standalone Nickel.",
+    allow_abbrev=False,
+)
+parser.add_argument("entry", metavar="ENTRY.ncl")
+parser.add_argument(
+    "--work-dir", metavar="DIR", action="append", default=[], help="Default working directory"
+)
+args = parser.parse_args(sys.argv[2:])
+if len(args.work_dir) > 1:
+    parser.error("--work-dir may be specified only once")
+if Path(args.entry).suffix != ".ncl":
     parser.error("entry must be a .ncl file")
-profile = entry.with_suffix(".values.toml")
+launch_dir = os.getcwd()
+entry = os.path.join(launch_dir, args.entry)
+work_dir = os.path.join(launch_dir, args.work_dir[0]) if args.work_dir else launch_dir
+profile = Path(entry).with_suffix(".values.toml")
 
 
 def literal(text):
@@ -29,26 +41,39 @@ def literal(text):
     return f'"{contents}"'
 
 
-defaults = json.dumps({"work_dir": str(Path.cwd()), "entry_path": str(entry)})
+def destination(path):
+    for ancestor in (path, *path.parents):
+        try:
+            resolved = ancestor.resolve(strict=True)
+        except FileNotFoundError:
+            continue
+        # Keep the unresolved suffix, including a dangling output symlink.
+        for part in path.relative_to(ancestor).parts:
+            resolved = resolved.parent if part == ".." else resolved / part
+        if resolved.is_dir():
+            raise ValueError(f"Destination is a directory: {resolved}")
+        return resolved
+    raise ValueError(f"Cannot resolve path: {path}")
+
+
+defaults = json.dumps({"work_dir": work_dir, "entry_path": entry})
 try:
     source = f"(import {literal(str(profile))} as 'Toml)" if profile.exists() else "{}"
     expression = f"""
     let runtime = import {literal(str(directory / "runtime.ncl"))} in
     let definitions = runtime.with_defaults (std.deserialize 'Json {literal(defaults)}) {source} in
-    runtime.plan ((import {literal(str(entry))}).evaluate definitions)
+    runtime.plan ((import {literal(entry)}).evaluate definitions)
     """
     result = subprocess.run(["nickel", "export"], input=expression, text=True, stdout=subprocess.PIPE)
     if result.returncode:
         sys.exit(result.returncode)
     outputs = json.loads(result.stdout)
     files = {}
-    protected = [entry.resolve(), profile.resolve()]
+    protected = [destination(Path(entry)), destination(profile)]
     for output in outputs:
-        path = Path(output["path"]).resolve()
+        path = destination(Path(output["path"]))
         if any(path.is_relative_to(other) or other.is_relative_to(path) for other in (*protected, *files)):
             raise ValueError(f"Conflicting destination: {path}")
-        if path.is_dir():
-            raise ValueError(f"Destination is a directory: {path}")
         files[path] = output["content"]
     staged = {}
     try:
