@@ -14,11 +14,19 @@ in
   evaluate = fun definitions =>
     let result = core.evalModules (modules @ [ fun _ => { include definitions }]) in
     let work_dir = result.config.meta.work_dir in
+    let files =
+      result.config.system.files
+      |> std.record.to_array
+      |> std.array.map (fun { field, value } =>
+        { path = "%{work_dir}/%{field}", format = "text", content = value }
+      )
+    in
     {
       options = result.options,
-      outputs = [
-        { path = "%{work_dir}/machine.json", format = "json", content = result.config },
-        { path = "%{work_dir}/hostname.txt", format = "text", content = "%{result.config.system.hostname}\n" },
-      ],
+      outputs =
+        [
+          { path = "%{work_dir}/machine.json", format = "json", content = result.config },
+        ]
+        @ files,
     },
 }

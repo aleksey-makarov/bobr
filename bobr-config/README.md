@@ -15,13 +15,16 @@ Both commands resolve relative arguments from the launch directory.
 supplies this default when the flag is omitted.
 
 Run the included example from the repository root with either command.
+Delete the generated `examples/etc/` directory before each generation to
+clear files from disabled modules.
 
 ```sh
 ./configure --work-dir examples examples/machine.ncl
 ./bobr-config.sh --work-dir examples examples/machine.ncl
 ```
 
-Both commands write `machine.json` and `hostname.txt` in `examples/`.
+Both commands write `examples/machine.json` and the guest files from
+`system.files` under `examples/etc/`.
 
 ## Nickel interface
 
@@ -45,10 +48,11 @@ Output = { path, format, content }
   if provided, or `value` otherwise. A merged list can use `default = []`
   while `value` contains the result of merging all contributions.
 - `outputs` describes the files to generate. The project supplies an
-  absolute `path` for each file. The editor evaluates `content` at generation
-  time. Format `text` writes a string verbatim. Formats `json` and `toml`
-  serialize the value. A symbolic link at the output path is followed if
-  its target exists and replaced if its target is missing.
+  absolute `path` for each file. The generator creates missing parent
+  directories and evaluates `content` at generation time. Format `text`
+  writes a string verbatim. Formats `json` and `toml` serialize the value.
+  A symbolic link at the output path is followed if its target exists and
+  replaced if its target is missing.
 
 ## Module library
 

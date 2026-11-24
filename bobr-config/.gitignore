@@ -1,3 +1,4 @@
 examples/machine.json
 examples/hostname.txt
+/examples/etc/
 /target/
