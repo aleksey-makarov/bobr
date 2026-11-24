@@ -205,11 +205,12 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
             }
             let mut actions = LinearLayout::horizontal();
             if kind != Kind::Bool {
-                actions.add_child(Button::new("Apply", |s| {
+                actions.add_child(Button::new_raw("[Apply]", |s| {
                     apply(s);
                 }));
+                actions.add_child(DummyView.fixed_width(1));
             }
-            actions.add_child(Button::new("Reset", reset));
+            actions.add_child(Button::new_raw("[Reset]", reset));
             details.add_child(actions);
             details.add_child(
                 TextView::new("")
