@@ -118,7 +118,21 @@ let rec describe_options = fun options config =>
       let current = std.record.get name config in
       option
       |> match {
-        'ModuleOption spec => { type = spec.type.shape, description = spec.description, value = current },
+        'ModuleOption spec =>
+          let shape = spec.type.shape in
+          {
+            type = shape,
+            description = spec.description,
+            value = current,
+          }
+          & (
+            if shape.kind == "attrs" then
+              { default = {} }
+            else if shape.kind == "list" && std.record.has_field "merge" spec then
+              { default = [] }
+            else
+              {}
+          ),
         _ => describe_options option current,
       }
     )

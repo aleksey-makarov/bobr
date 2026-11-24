@@ -1,8 +1,8 @@
 fun { config, lib } =>
-  let ssh = config.settings.openssh in
+  let ssh = config.openssh in
   let Port = (import "port-type.ncl") lib.types in
   {
-    options.settings.openssh = {
+    options.openssh = {
       enable =
         lib.mkOption {
           type = lib.types.bool,
@@ -23,10 +23,10 @@ fun { config, lib } =>
         },
     },
     definitions = {
-      packages = lib.mkIf ssh.enable ["openssh"],
-      enabled_units = lib.mkIf ssh.enable ["sshd.service"],
+      system.packages = lib.mkIf ssh.enable ["openssh"],
+      system.enabled_units = lib.mkIf ssh.enable ["sshd.service"],
       firewall.tcp_ports = lib.mkIf (ssh.enable && ssh.open_firewall) ssh.ports,
-      files =
+      system.files =
         lib.mkIf
           ssh.enable
           {

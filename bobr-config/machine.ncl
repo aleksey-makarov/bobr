@@ -15,11 +15,10 @@ in
     let result = core.evalModules (modules @ [ fun _ => { include definitions }]) in
     let work_dir = result.config.meta.work_dir in
     {
-      options.meta = result.options.meta,
-      options.settings = result.options.settings,
+      options = result.options,
       outputs = [
         { path = "%{work_dir}/machine.json", format = "json", content = result.config },
-        { path = "%{work_dir}/hostname.txt", format = "text", content = "%{result.config.settings.system.hostname}\n" },
+        { path = "%{work_dir}/hostname.txt", format = "text", content = "%{result.config.system.hostname}\n" },
       ],
     },
 }

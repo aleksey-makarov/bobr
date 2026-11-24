@@ -1,45 +1,43 @@
-[settings.boot]
-extra_kernel_args = [
-    "panic=5",
-    "loglevel=5",
-]
-
-[settings.diagnostics]
+[diagnostics]
 enable = true
 verbose_boot = true
 
-[settings.firewall]
+[firewall]
 tcp_ports = [
     2222,
     8443,
 ]
 udp_ports = [546]
 
-[settings.networking]
+[networking]
 dns_servers = [
     "9.9.9.9",
     "149.112.112.112",
 ]
 
-[settings.openssh]
+[openssh]
 enable = true
 ports = [
     2222,
     2200,
 ]
 
-[settings.qemu]
+[qemu]
 memory_mib = 2048
 
-[settings.system]
+[system]
 hostname = "bobr-lab"
+kernel_args = [
+    "panic=5",
+    "loglevel=5",
+]
 
-[settings.timesyncd]
+[timesyncd]
 servers = [
     "time.cloudflare.com",
     "time.google.com",
 ]
 
-[settings.weston]
+[weston]
 cursor_size = 24
 enable = true

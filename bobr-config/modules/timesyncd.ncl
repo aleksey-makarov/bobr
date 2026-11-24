@@ -1,7 +1,7 @@
 fun { config, lib } =>
-  let timesyncd = config.settings.timesyncd in
+  let cfg = config.timesyncd in
   {
-    options.settings.timesyncd = {
+    options.timesyncd = {
       enable =
         lib.mkOption {
           type = lib.types.bool,
@@ -15,13 +15,13 @@ fun { config, lib } =>
         },
     },
     definitions = {
-      settings.timesyncd.enable = lib.mkDefault config.settings.networking.enable,
-      enabled_units = lib.mkIf timesyncd.enable ["systemd-timesyncd.service"],
-      files =
+      timesyncd.enable = lib.mkDefault config.networking.enable,
+      system.enabled_units = lib.mkIf cfg.enable ["systemd-timesyncd.service"],
+      system.files =
         lib.mkIf
-          timesyncd.enable
+          cfg.enable
           {
-            "etc/systemd/timesyncd.conf.d/10-servers.conf" = "[Time]\nNTP=%{std.string.join " " timesyncd.servers}\n",
+            "etc/systemd/timesyncd.conf.d/10-servers.conf" = "[Time]\nNTP=%{std.string.join " " cfg.servers}\n",
           },
     },
   }

@@ -1,7 +1,7 @@
 fun { config, lib } =>
-  let diagnostics = config.settings.diagnostics in
+  let diagnostics = config.diagnostics in
   {
-    options.settings.diagnostics = {
+    options.diagnostics = {
       enable =
         lib.mkOption {
           type = lib.types.bool,
@@ -15,7 +15,7 @@ fun { config, lib } =>
           description = "Show systemd service status and enable debug logging during boot.",
         },
     },
-    definitions = {
+    definitions.system = {
       packages = lib.mkIf diagnostics.enable ["iproute2", "procps_ng", "vim"],
       kernel_args =
         lib.mkIf

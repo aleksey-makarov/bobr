@@ -1,7 +1,7 @@
 fun { config, lib } =>
-  let weston = config.settings.weston in
+  let weston = config.weston in
   {
-    options.settings.weston = {
+    options.weston = {
       enable =
         lib.mkOption {
           type = lib.types.bool,
@@ -21,7 +21,7 @@ fun { config, lib } =>
           description = "Name of the cursor theme used by Weston.",
         },
     },
-    definitions = {
+    definitions.system = {
       packages = lib.mkIf weston.enable ["weston"],
       files =
         lib.mkIf

@@ -1,7 +1,7 @@
 fun { config, lib } =>
-  let network = config.settings.networking in
+  let network = config.networking in
   {
-    options.settings.networking = {
+    options.networking = {
       enable =
         lib.mkOption {
           type = lib.types.bool,
@@ -28,9 +28,9 @@ fun { config, lib } =>
         },
     },
     definitions = {
-      enabled_units = lib.mkIf network.enable ["systemd-networkd.service", "systemd-resolved.service"],
+      system.enabled_units = lib.mkIf network.enable ["systemd-networkd.service", "systemd-resolved.service"],
       firewall.udp_ports = lib.mkIf (network.enable && network.dhcp) [68, 546],
-      files =
+      system.files =
         lib.mkIf
           network.enable
           {

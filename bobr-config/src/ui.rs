@@ -29,6 +29,7 @@ enum Node {
 struct OptionSpec {
     description: String,
     value: Value,
+    default: Option<Value>,
     #[serde(rename = "type")]
     value_type: OptionType,
 }
@@ -146,7 +147,9 @@ fn selected(siv: &mut Cursive) -> Option<Arc<Row>> {
 }
 
 fn input_value<'a>(state: &'a Session, path: &[String], option: &'a OptionSpec) -> &'a Value {
-    lookup(&state.definitions, path).unwrap_or(&option.value)
+    lookup(&state.definitions, path)
+        .or(option.default.as_ref())
+        .unwrap_or(&option.value)
 }
 
 fn edit_text(value: &Value, kind: Kind) -> String {
@@ -166,10 +169,13 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
             let effective = &spec.value;
             let origin = if lookup(&state.definitions, &row.path).is_some() {
                 "User value"
+            } else if spec.default.is_some() {
+                "No user value"
             } else {
                 "Default"
             };
-            details.add_child(TextView::new(format!("\nEffective: {effective}\n{origin}")));
+            details
+                .add_child(TextView::new(format!("\nEffective: {effective}\n{origin}")).no_wrap());
             let kind = spec.value_type.kind;
             if kind == Kind::Bool {
                 let checkbox = Checkbox::new().with_checked(value.as_bool().unwrap_or(false));

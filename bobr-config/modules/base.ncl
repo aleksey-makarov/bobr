@@ -4,14 +4,14 @@ fun { config, lib } =>
     |> std.array.sort_dedup std.string.compare
   in
   {
-    options = {
-      settings.system.hostname =
+    options.system = {
+      hostname =
         lib.mkOption {
           type = lib.types.string,
           default = "bobr",
           description = "Hostname of the guest system.",
         },
-      settings.system.locale =
+      locale =
         lib.mkOption {
           type = lib.types.string,
           default = "C.UTF-8",
@@ -38,9 +38,9 @@ fun { config, lib } =>
           description = "Generated text files keyed by their paths relative to the guest root.",
         },
     },
-    definitions = {
+    definitions.system = {
       packages = ["bash", "coreutils", "iproute2", "systemd", "tzdata"],
-      files."etc/hostname" = "%{config.settings.system.hostname}\n",
-      files."etc/locale.conf" = "LANG=%{config.settings.system.locale}\n",
+      files."etc/hostname" = "%{config.system.hostname}\n",
+      files."etc/locale.conf" = "LANG=%{config.system.locale}\n",
     },
   }

@@ -1,4 +1,4 @@
-fun { config, lib } =>
+fun { lib, .. } =>
   let Port = (import "port-type.ncl") lib.types in
   let port_list = fun protocol =>
     lib.mkOption {
@@ -11,24 +11,8 @@ fun { config, lib } =>
     }
   in
   {
-    options = {
-      settings.firewall.tcp_ports =
-        lib.mkOption {
-          type = lib.types.listOf Port,
-          default = [],
-          description = "Additional incoming TCP ports to allow.",
-        },
-      settings.firewall.udp_ports =
-        lib.mkOption {
-          type = lib.types.listOf Port,
-          default = [],
-          description = "Additional incoming UDP ports to allow.",
-        },
-      firewall.tcp_ports = port_list "TCP",
-      firewall.udp_ports = port_list "UDP",
-    },
-    definitions = {
-      firewall.tcp_ports = config.settings.firewall.tcp_ports,
-      firewall.udp_ports = config.settings.firewall.udp_ports,
+    options.firewall = {
+      tcp_ports = port_list "TCP",
+      udp_ports = port_list "UDP",
     },
   }
