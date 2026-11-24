@@ -1,11 +1,15 @@
 use crate::config::Config;
-use cursive::Cursive;
+use cursive::align::HAlign;
 use cursive::event::Key;
-use cursive::theme::{BorderStyle, Color, ColorStyle, PaletteColor};
+use cursive::theme::{BorderStyle, Color, ColorStyle, Effect, PaletteColor};
 use cursive::traits::*;
+use cursive::utils::{lines::simple::simple_prefix, markup::StyledString};
+use cursive::view::Margins;
 use cursive::views::{
-    Button, Checkbox, Dialog, EditView, LinearLayout, Panel, SelectView, TextView,
+    Button, Canvas, Checkbox, Dialog, DummyView, EditView, LinearLayout, OnEventView, OnLayoutView,
+    PaddedView, SelectView, TextView,
 };
+use cursive::{Cursive, View};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -88,31 +92,52 @@ fn remove(value: &mut Value, path: &[String]) {
     }
 }
 
-fn append_rows(list: &mut SelectView<Row>, options: &BTreeMap<String, Node>, path: &[String]) {
+fn append_rows(rows: &mut Vec<Row>, options: &Options, path: &[String]) {
     for (name, node) in options {
         let mut child = path.to_vec();
         child.push(name.clone());
-        let indent = "  ".repeat(path.len());
         match node {
-            Node::Option(spec) => list.add_item(
-                format!("{indent}{name}"),
-                Row {
-                    path: child,
-                    option: Some(spec.clone()),
-                },
-            ),
+            Node::Option(spec) => rows.push(Row {
+                path: child,
+                option: Some(spec.clone()),
+            }),
             Node::Section(children) => {
-                list.add_item(
-                    format!("{indent}{name}  /"),
-                    Row {
-                        path: child.clone(),
-                        option: None,
-                    },
-                );
-                append_rows(list, children, &child);
+                rows.push(Row {
+                    path: child.clone(),
+                    option: None,
+                });
+                append_rows(rows, children, &child);
             }
         }
     }
+}
+
+fn row_label(row: &Row, width: usize) -> StyledString {
+    let (name, parents) = row.path.split_last().expect("option path is nonempty");
+    let name = format!("{}{name}", "  ".repeat(parents.len()));
+    let Some(spec) = &row.option else {
+        return StyledString::styled(name, Effect::Bold);
+    };
+
+    let mut label = StyledString::plain(name);
+    let separator = StyledString::plain(" — ");
+    let available = width.saturating_sub(label.width() + separator.width());
+    if available > 0 && !spec.description.trim().is_empty() {
+        let description = spec
+            .description
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let description = if simple_prefix(&description, available).length == description.len() {
+            description
+        } else {
+            let prefix = simple_prefix(&description, available - 1);
+            format!("{}…", description[..prefix.length].trim_end())
+        };
+        label.append(separator);
+        label.append_styled(description, ColorStyle::front(PaletteColor::Secondary));
+    }
+    label
 }
 
 fn selected(siv: &mut Cursive) -> Option<Arc<Row>> {
@@ -135,7 +160,7 @@ fn edit_text(value: &Value, kind: Kind) -> String {
 fn describe(siv: &mut Cursive, row: Option<&Row>) {
     let mut details = LinearLayout::vertical();
     if let Some(row) = row {
-        details.add_child(TextView::new(row.path.join(".")).style(cursive::theme::Effect::Bold));
+        details.add_child(TextView::new(row.path.join(".")).style(Effect::Bold));
         if let Some(spec) = &row.option {
             let state = siv.user_data::<Session>().unwrap();
             let value = input_value(state, &row.path, spec);
@@ -201,19 +226,20 @@ fn footer(siv: &mut Cursive) {
         "Modified"
     };
     let text =
-        format!("{status}   Enter  Edit/Apply   Esc  Options   F2  Save & generate   F10  Quit");
+        format!("{status}   Enter  Edit/Apply   Esc  Tree   F2  Save & generate   F10  Quit");
     siv.call_on_name("footer", |view: &mut TextView| view.set_content(text));
 }
 
 fn refresh(siv: &mut Cursive, selected_path: &[String]) {
     let state = siv.user_data::<Session>().unwrap();
-    let mut updated = SelectView::new();
-    append_rows(&mut updated, &state.options, &[]);
+    let mut rows = Vec::new();
+    append_rows(&mut rows, &state.options, &[]);
     siv.call_on_name("options", |view: &mut SelectView<Row>| {
         view.clear();
-        for (label, row) in updated.iter() {
-            view.add_item(label, row.clone());
-        }
+        view.add_all(
+            rows.into_iter()
+                .map(|row| (row_label(&row, usize::MAX), row)),
+        );
         let index = view.iter().position(|(_, row)| row.path == selected_path);
         if let Some(index) = index {
             let _ = view.set_selection(index);
@@ -336,7 +362,7 @@ pub fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
     });
     let mut theme = siv.current_theme().clone();
     theme.shadow = false;
-    theme.borders = BorderStyle::Simple;
+    theme.borders = BorderStyle::None;
     theme.palette[PaletteColor::Background] = Color::Rgb(18, 24, 32);
     theme.palette[PaletteColor::View] = Color::Rgb(24, 33, 43);
     theme.palette[PaletteColor::Primary] = Color::Rgb(219, 228, 237);
@@ -354,18 +380,51 @@ pub fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
         .on_submit(|s, _: &Row| {
             let _ = s.focus_name("value");
         })
-        .with_name("options")
-        .scrollable();
+        .with_name("options");
+    let options = OnLayoutView::new(options, |view, size| {
+        for (label, row) in view.get_mut().iter_mut() {
+            *label = row_label(row, size.x);
+        }
+        view.layout(size);
+    })
+    .scrollable();
+    // Keep Down in the tree when the last row is already selected.
+    let options = OnEventView::new(options)
+        .on_event(Key::Down, |_| {})
+        .full_screen();
+    let separator = Canvas::new(())
+        .with_draw(|_, printer| {
+            printer.with_color(ColorStyle::front(PaletteColor::Secondary), |printer| {
+                printer.print_hline((0, 0), printer.size.x, "─");
+            });
+        })
+        .fixed_height(1);
     let details = LinearLayout::vertical().with_name("details").scrollable();
-    let panels = LinearLayout::horizontal()
-        .child(Panel::new(options).title("Options").fixed_width(30))
-        .child(Panel::new(details).title("Selected option").full_width());
-    siv.add_fullscreen_layer(
+    let details = OnLayoutView::new(PaddedView::lrtb(0, 0, 0, 0, details), |view, size| {
+        let padding = size.x.saturating_sub(68);
+        view.set_margins(Margins::lrtb(padding / 2, padding - padding / 2, 0, 0));
+        view.layout(size);
+    })
+    .full_screen()
+    .max_height(9);
+    siv.add_fullscreen_layer(PaddedView::lrtb(
+        2,
+        2,
+        0,
+        0,
         LinearLayout::vertical()
-            .child(TextView::new(title).style(cursive::theme::Effect::Bold))
-            .child(panels.full_screen())
+            .child(
+                TextView::new(title)
+                    .style(Effect::Bold)
+                    .h_align(HAlign::Center)
+                    .no_wrap(),
+            )
+            .child(DummyView.fixed_height(1))
+            .child(options)
+            .child(separator)
+            .child(details)
             .child(TextView::new("").with_name("footer")),
-    );
+    ));
     siv.add_global_callback(Key::F2, save);
     siv.add_global_callback(Key::F10, quit);
     siv.add_global_callback(Key::Esc, |s| {
