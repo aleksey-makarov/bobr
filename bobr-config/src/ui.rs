@@ -160,7 +160,6 @@ fn edit_text(value: &Value, kind: Kind) -> String {
 fn describe(siv: &mut Cursive, row: Option<&Row>) {
     let mut details = LinearLayout::vertical();
     if let Some(row) = row {
-        details.add_child(TextView::new(row.path.join(".")).style(Effect::Bold));
         if let Some(spec) = &row.option {
             let state = siv.user_data::<Session>().unwrap();
             let value = input_value(state, &row.path, spec);
@@ -170,7 +169,6 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
             } else {
                 "Default"
             };
-            details.add_child(TextView::new(&spec.description));
             details.add_child(TextView::new(format!("\nEffective: {effective}\n{origin}")));
             let kind = spec.value_type.kind;
             if kind == Kind::Bool {
@@ -399,32 +397,25 @@ pub fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
             });
         })
         .fixed_height(1);
-    let details = LinearLayout::vertical().with_name("details").scrollable();
-    let details = OnLayoutView::new(PaddedView::lrtb(0, 0, 0, 0, details), |view, size| {
-        let padding = size.x.saturating_sub(68);
-        view.set_margins(Margins::lrtb(padding / 2, padding - padding / 2, 0, 0));
-        view.layout(size);
-    })
-    .full_screen()
-    .max_height(9);
-    siv.add_fullscreen_layer(PaddedView::lrtb(
-        2,
-        2,
-        0,
-        0,
+    let details = LinearLayout::vertical()
+        .with_name("details")
+        .full_screen()
+        .max_height(9);
+    let title = TextView::new(title)
+        .style(Effect::Bold)
+        .h_align(HAlign::Center)
+        .no_wrap();
+    let footer = TextView::new("").with_name("footer");
+    let margins = Margins::lrtb(2, 2, 0, 0);
+    siv.add_fullscreen_layer(
         LinearLayout::vertical()
-            .child(
-                TextView::new(title)
-                    .style(Effect::Bold)
-                    .h_align(HAlign::Center)
-                    .no_wrap(),
-            )
+            .child(PaddedView::new(margins, title))
             .child(DummyView.fixed_height(1))
-            .child(options)
-            .child(separator)
+            .child(PaddedView::new(margins, options))
+            .child(PaddedView::new(margins, separator))
             .child(details)
-            .child(TextView::new("").with_name("footer")),
-    ));
+            .child(PaddedView::new(margins, footer)),
+    );
     siv.add_global_callback(Key::F2, save);
     siv.add_global_callback(Key::F10, quit);
     siv.add_global_callback(Key::Esc, |s| {
