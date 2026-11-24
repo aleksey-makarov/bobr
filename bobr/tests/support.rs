@@ -239,16 +239,6 @@ fn build_ref_path(root: &Path, build_key: impl ToString) -> PathBuf {
     store_root(root).join("builds").join(build_key.to_string())
 }
 
-fn object_record_file_path(root: &Path, object_hash: ObjectHash) -> PathBuf {
-    store_root(root)
-        .join("object-records")
-        .join(format!("{}.json", object_hash.to_hex()))
-}
-
-pub(crate) fn object_record_exists(root: &Path, object_hash: ObjectHash) -> bool {
-    object_record_file_path(root, object_hash).is_file()
-}
-
 pub(crate) fn build_key_for_object(root: &Path, object_hash: ObjectHash) -> BuildKey {
     let expected = object_hash.to_hex();
     fs::read_dir(store_root(root).join("builds"))
@@ -268,22 +258,10 @@ pub(crate) fn build_ref_count(root: &Path) -> usize {
         .count()
 }
 
-pub(crate) fn object_record_count(root: &Path) -> usize {
-    fs::read_dir(store_root(root).join("object-records"))
-        .unwrap()
-        .count()
-}
-
 pub(crate) fn remove_build_ref(root: &Path, build_key: impl ToString) {
     let build_ref = build_ref_path(root, build_key);
     fs::remove_file(&build_ref).unwrap();
     assert!(!build_ref.exists());
-}
-
-pub(crate) fn remove_object_record(root: &Path, object_hash: ObjectHash) {
-    let object_record_path = object_record_file_path(root, object_hash);
-    fs::remove_file(&object_record_path).unwrap();
-    assert!(!object_record_path.exists());
 }
 
 pub(crate) fn store_root(root: &Path) -> PathBuf {

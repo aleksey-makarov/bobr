@@ -528,10 +528,8 @@ fn cli_uses_local_mapping_and_hardlink_content_providers() {
         &secondary,
         BuildKey::from_object_hash(object_hash),
         "1".repeat(64).parse::<ReuseKey>().unwrap(),
-        Vec::new(),
         &staged,
         "secondary-source",
-        "secondary-run",
     )
     .unwrap();
     let source_path = secondary.object_path(object_hash).unwrap().unwrap();
@@ -687,10 +685,8 @@ fn cli_validates_an_existing_hardlinked_fs_file_in_its_namespace() {
         &secondary,
         "3".repeat(64).parse().unwrap(),
         "4".repeat(64).parse().unwrap(),
-        Vec::new(),
         &staged_manifest,
         "logical-root-fs-tree",
-        "test-run",
     )
     .unwrap();
 
@@ -745,10 +741,8 @@ fn cli_uses_a_copy_content_provider_without_mappings() {
         &repository,
         BuildKey::from_object_hash(object_hash),
         "2".repeat(64).parse::<ReuseKey>().unwrap(),
-        Vec::new(),
         &staged,
         "repository-source",
-        "repository-run",
     )
     .unwrap();
     let source_path = repository.object_path(object_hash).unwrap().unwrap();
@@ -852,10 +846,8 @@ fn cli_rejects_cross_filesystem_hardlink_and_accepts_copy() {
         &repository,
         BuildKey::from_object_hash(object_hash),
         "3".repeat(64).parse::<ReuseKey>().unwrap(),
-        Vec::new(),
         &staged,
         "cross-filesystem-source",
-        "repository-run",
     )
     .unwrap();
     let source_path = repository.object_path(object_hash).unwrap().unwrap();
@@ -1020,10 +1012,8 @@ fn cli_does_not_fetch_remote_provider_for_complete_working_object() {
         &working,
         BuildKey::from_object_hash(object_hash),
         "3".repeat(64).parse::<ReuseKey>().unwrap(),
-        Vec::new(),
         &staged,
         "already-local",
-        "previous-run",
     )
     .unwrap();
     let key = workspace.path().join("repository-key.der");

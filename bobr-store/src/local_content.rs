@@ -324,16 +324,8 @@ mod tests {
         let (temp, store, reader) = store_and_reader();
         let staged = temp.path().join("object");
         fs::write(&staged, b"object\n").unwrap();
-        let present = import_build(
-            &store,
-            build_key('1'),
-            reuse_key('2'),
-            Vec::new(),
-            &staged,
-            "object",
-            "test-run",
-        )
-        .unwrap();
+        let present =
+            import_build(&store, build_key('1'), reuse_key('2'), &staged, "object").unwrap();
         let absent = object_hash('3');
 
         assert_eq!(

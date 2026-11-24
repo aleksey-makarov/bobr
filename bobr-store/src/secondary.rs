@@ -44,7 +44,6 @@ pub trait TrustedKeyIndex: fmt::Debug + Send + Sync {
     ///
     /// Missing keys are omitted from the returned results. Malformed mappings
     /// fail the whole batch rather than being silently treated as misses.
-    /// Object records are not opened.
     fn resolve_builds(
         &self,
         keys: &[BuildKey],
@@ -54,7 +53,6 @@ pub trait TrustedKeyIndex: fmt::Debug + Send + Sync {
     ///
     /// Missing keys are omitted from the returned results. Malformed mappings
     /// fail the whole batch rather than being silently treated as misses.
-    /// Object records are not opened.
     fn resolve_reuses(
         &self,
         keys: &[ReuseKey],
@@ -639,16 +637,7 @@ mod tests {
         let reuse = reuse_key('2');
         let staged = root.parent().unwrap().join("staged-object");
         fs::write(&staged, b"secondary object\n").unwrap();
-        let object_hash = import_build(
-            &store,
-            build,
-            reuse,
-            Vec::new(),
-            &staged,
-            "secondary-object",
-            "test-run",
-        )
-        .unwrap();
+        let object_hash = import_build(&store, build, reuse, &staged, "secondary-object").unwrap();
         (store, build, reuse, object_hash)
     }
 
@@ -691,10 +680,8 @@ mod tests {
             &store,
             build_key('6'),
             reuse_key('7'),
-            Vec::new(),
             &staged,
             "fs-tree-object",
-            "test-run",
         )
         .unwrap();
         (store, object_hash, file_hash)
@@ -759,13 +746,13 @@ mod tests {
     }
 
     #[test]
-    fn index_validates_mapping_target_but_does_not_read_object_record() {
+    fn index_validates_mapping_target() {
         let temp = tempdir().unwrap();
         let root = temp.path().join("store");
         let (store, build, _reuse, object_hash) = populated_store(&root);
         let ref_path = store.build_ref_path(build);
         fs::remove_file(&ref_path).unwrap();
-        symlink("../objects/not-a-record", &ref_path).unwrap();
+        symlink("../objects/not-a-hash", &ref_path).unwrap();
         let index = LocalTrustedKeyIndex::new(local_repository(&root));
 
         let error = index.resolve_builds(&[build]).unwrap_err();
@@ -774,10 +761,6 @@ mod tests {
         fs::remove_file(&ref_path).unwrap();
         let canonical_target = Path::new("../objects").join(object_hash.to_hex());
         symlink(canonical_target, &ref_path).unwrap();
-        fs::remove_file(store.object_record_path(object_hash)).unwrap();
-        let resolved = index.resolve_builds(&[build]).unwrap();
-        assert_eq!(resolved[0].object_hash, object_hash);
-        fs::write(store.object_record_path(object_hash), b"not json\n").unwrap();
         let resolved = index.resolve_builds(&[build]).unwrap();
         assert_eq!(resolved[0].object_hash, object_hash);
     }
@@ -825,7 +808,6 @@ mod tests {
             source.import_object(&working, object_hash).unwrap(),
             ContentImportOutcome::AlreadyPresent
         );
-        assert!(!working.object_record_path(object_hash).exists());
 
         fs::remove_file(secondary_path).unwrap();
         assert_eq!(fs::read(working_path).unwrap(), b"secondary object\n");
@@ -864,10 +846,8 @@ mod tests {
             &secondary,
             build_key('8'),
             reuse_key('9'),
-            Vec::new(),
             &staged,
             "directory-object",
-            "test-run",
         )
         .unwrap();
         let working = empty_store(&working_root);

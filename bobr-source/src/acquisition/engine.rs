@@ -20,7 +20,7 @@ use bobr_core::{
     BuildLogEvent, BuildLogLevel, BuildLogSubject, BuildLogger, BuildRunLogger, BuildStatus,
     CancellationToken, ObjectHash, Run, Workspace,
 };
-use bobr_store::{SourceImportOutcome, Store, import_source_object, record_existing_source_object};
+use bobr_store::{SourceImportOutcome, Store, import_source_object, publish_existing_source};
 #[cfg(test)]
 use serde_json::json;
 use serde_json::{Map, Value};
@@ -231,7 +231,7 @@ async fn process_source_inner(
         let engine = engine.clone();
         let name = entry.name.clone();
         run_blocking(move || {
-            record_existing_source_object(&engine.store, declared, &name, engine.run.run_id())
+            publish_existing_source(&engine.store, declared, &name)
                 .map_err(|error| error.to_string())
         })
         .await??
@@ -364,7 +364,7 @@ async fn materialize_source(
         let name = entry.name.clone();
         run_blocking(move || {
             let _permit = permit;
-            import_source_object(&engine.store, declared, &staged, &name, engine.run.run_id())
+            import_source_object(&engine.store, declared, &staged, &name)
                 .map_err(|error| error.to_string())
         })
         .await??

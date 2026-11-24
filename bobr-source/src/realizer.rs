@@ -253,16 +253,14 @@ mod tests {
             store,
             build_key,
             ReuseKey::from_str(&"9".repeat(64)).unwrap(),
-            Vec::new(),
             staged,
             &format!("test-{build_key}"),
-            "test-run",
         )
         .unwrap()
     }
 
     fn empty_resolver(working: Store) -> Arc<SecondaryResolver> {
-        Arc::new(SecondaryResolver::new(working, "test-run", Vec::new(), Vec::new()).unwrap())
+        Arc::new(SecondaryResolver::new(working, Vec::new(), Vec::new()).unwrap())
     }
 
     #[tokio::test]
@@ -357,7 +355,6 @@ mod tests {
         let resolver = Arc::new(
             SecondaryResolver::new(
                 working.clone(),
-                "test-run",
                 vec![NamedMappingProvider::new(
                     "secondary",
                     Arc::new(crate::LocalMappingProvider::new(
@@ -428,7 +425,6 @@ mod tests {
         let resolver = Arc::new(
             SecondaryResolver::new(
                 store(&temp.path().join("working")),
-                "test-run",
                 vec![
                     NamedMappingProvider::new(
                         "first-index",

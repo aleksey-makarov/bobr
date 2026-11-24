@@ -98,21 +98,19 @@ For `Source`, there is a `build_key` but no `reuse_key`.
 
 Source realization asks whether its declared `object_hash` is complete in the
 working store, then whether configured content sources can provide it. If not,
-the Source origin is materialized. Object records are not read during this
-lookup. On a source hit or successful materialization, bobr writes user-facing
-metadata and creates or repairs the source's `builds/<object_hash>` mapping.
+the Source origin is materialized. On a source hit or successful materialization,
+bobr updates the source's `builds/<object_hash>` mapping and named object ref.
 
 If source materialization produces a different object than the declared
-`object_hash`, the actual object is still imported into `objects/`, but no
-object metadata or source `builds/<object_hash>` mapping is written, and the
-source import fails with the actual hash.
+`object_hash`, bobr imports the actual object into `objects/` and reports the
+actual hash as a mismatch. The source mapping and named object ref are updated
+only on a match.
 
 ### Complete content
 
 An ordinary object is complete when its payload is present as a file or directory
 in `objects/`. An fs-tree additionally requires every fs-file referenced by its
-canonical manifest. Neither an object record nor an already materialized
-`fs-trees/` cache entry is required for completeness.
+canonical manifest. Materialized `fs-trees/` entries are built on demand.
 
 Working-store completeness checks inspect presence and file types and parse
 manifests; they do not rehash all payloads on every cache hit. Store content must
@@ -149,8 +147,7 @@ entry, but request lowering separates them again.
 The Realizer consults working-store mappings before repository mappings, and
 checks working-store content before secondary content. Providers are consulted
 in their declared order within each capability. A hash learned from a mapping
-provider can be supplied by a different content provider. Mapping lookup never
-opens object records.
+provider can be supplied by a different content provider.
 
 The remote protocol, signed metadata, wire representations, and publication
 workflow are specified in [Remote repositories](./REMOTE_REPOSITORY/OVERVIEW.md).
@@ -176,8 +173,6 @@ The filesystem layout mirrors the identity model:
     <reuse_key> -> ../objects/<object_hash>
   builds/
     <build_key> -> ../objects/<object_hash>
-  object-records/
-    <object_hash>.json
   object-refs/
     <name> -> ../objects/<object_hash>
   fs-files/
@@ -210,8 +205,6 @@ published out of it by renaming and hardlinking. Their contents are:
 ```
 
 - `objects/` holds payloads addressed by `object_hash`.
-- `object-records/` holds user-facing metadata records addressed by
-  `object_hash`.
 - `reuses/` maps a `reuse_key` to its object (builder recipes only).
 - `builds/` maps a `build_key` to its object.
 - `object-refs/` holds human-facing refs from recipe name to the latest
@@ -254,28 +247,12 @@ Generic CAS objects may contain non-UTF-8 filesystem names. Such objects can
 still be imported and addressed by `object_hash`. Fs-tree objects are
 UTF-8-only because their manifest paths and symlink targets are JSON strings.
 
-`object-records/<object_hash>.json` is user-facing metadata for people and
-store-inspection tools. Its current schema is `bobr-object-record-v4`; it
-contains:
-
-- `object_hash` — the object the record describes
-- `build_key` and `inputs` — producer information supplied by the first
-  successful writer of this record
-- `run_id` — optional; the store run that recorded it
-
-The record is idempotent: an existing record is retained rather than rewritten.
-Consequently its producer fields can be neutral metadata written while recording
-an already-present or imported object; they are not authoritative provenance for
-every mapping that later reaches this object.
-
 `builds/<build_key>` and `reuses/<reuse_key>` are canonical symlinks whose
 targets encode an `object_hash` as `../objects/<object_hash>`. Mapping lookup
 validates and reads the hash from the symlink text without following its target
 or inspecting object content; content is checked separately when realization
 needs it. Publication creates these mappings only after the target object is
-complete in the store. Object records remain independent inspection metadata,
-just as `object-refs/` and `fs-tree-refs/` are human-facing views rather than
-lookup inputs.
+complete in the store.
 
 `<logs>/<serial>-<tag>[-<name>]/raw/` stores raw per-subject log files such as
 captured tool output. `<work>/<serial>-<tag>[-<name>]/` is the matching
@@ -297,10 +274,7 @@ is updated:
 This `object-refs/` rule is the same for every object kind. Filesystem tree
 builder results store the manifest itself as the object payload. The
 object ref never points directly at `fs-files/` or at a materialized
-`fs-trees/` cache directory. When an object has been successfully published,
-its user-facing metadata is normally available as
-`object-records/<object_hash>.json`; object-ref lookup does not depend on that
-metadata.
+`fs-trees/` cache directory.
 
 Both `object-refs/` and `fs-tree-refs/` are inspection aids, not cache lookup
 inputs. The latter are created when a filesystem root is materialized for a named

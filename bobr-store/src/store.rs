@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 pub(crate) const OBJECTS_DIR: &str = "objects";
 pub(crate) const BUILDS_DIR: &str = "builds";
-pub(crate) const OBJECT_RECORDS_DIR: &str = "object-records";
 pub(crate) const REUSES_DIR: &str = "reuses";
 pub(crate) const OBJECT_REFS_DIR: &str = "object-refs";
 pub(crate) const FS_FILES_DIR: &str = "fs-files";
@@ -17,7 +16,7 @@ pub(crate) const FS_TREE_REFS_DIR: &str = "fs-tree-refs";
 /// Immutable handle to a `bobr` store.
 ///
 /// `Store` is the primary public interface for paths and operations that belong
-/// to a store: objects, their records, the reuse and name references, and the
+/// to a store: objects, the reuse and name references, and the
 /// filesystem trees. It knows nothing about where a particular build writes its
 /// logs and scratch -- that belongs to one run, not to the store.
 ///
@@ -53,8 +52,8 @@ impl Store {
     ///
     /// `root` must be an absolute path to an existing directory. Missing store
     /// subdirectories are created. Existing store subdirectories must be
-    /// directories. The function does not validate existing records or
-    /// references inside those directories. Symlink roots are accepted and
+    /// directories. The function does not validate their contents.
+    /// Symlink roots are accepted and
     /// resolved to their canonical target for the lifetime of the returned
     /// handle.
     pub fn create(root: &Path) -> Result<Self, StoreError> {
@@ -90,11 +89,6 @@ impl Store {
         self.root().join(REUSES_DIR)
     }
 
-    /// Returns the JSON object record directory.
-    pub(crate) fn object_records_dir(&self) -> PathBuf {
-        self.root().join(OBJECT_RECORDS_DIR)
-    }
-
     /// Returns the public object reference directory.
     pub(crate) fn object_refs_dir(&self) -> PathBuf {
         self.root().join(OBJECT_REFS_DIR)
@@ -121,7 +115,6 @@ impl Store {
     /// Ordinary files and directories are complete when their top-level object
     /// path exists with the expected file type. An fs-tree manifest is complete
     /// only when every referenced fs-file is present as a regular file.
-    /// Object records are deliberately not consulted.
     pub fn object_is_complete(&self, object_hash: ObjectHash) -> Result<bool, StoreError> {
         let Some(path) = self.object_path(object_hash)? else {
             return Ok(false);
@@ -201,15 +194,6 @@ impl Store {
     /// The path is under the reuse-key reference directory and may or may not exist.
     pub(crate) fn reuse_ref_path(&self, reuse_key: ReuseKey) -> PathBuf {
         self.reuses_dir().join(reuse_key.to_hex())
-    }
-
-    /// Returns the path of the JSON object record for `object_hash`.
-    ///
-    /// The path is under the JSON object record directory and has a `.json`
-    /// suffix. The function does not check whether the record currently exists.
-    pub(crate) fn object_record_path(&self, object_hash: ObjectHash) -> PathBuf {
-        self.object_records_dir()
-            .join(format!("{}.json", object_hash.to_hex()))
     }
 
     /// Returns the canonical working-store path for an fs-file without
@@ -333,7 +317,6 @@ fn ensure_store_layout(root: &Path) -> Result<(), StoreError> {
     ensure_store_dir(&root.join(OBJECTS_DIR), "objects")?;
     ensure_store_dir(&root.join(BUILDS_DIR), "builds")?;
     ensure_store_dir(&root.join(REUSES_DIR), "reuses")?;
-    ensure_store_dir(&root.join(OBJECT_RECORDS_DIR), "object-records")?;
     ensure_store_dir(&root.join(OBJECT_REFS_DIR), "object-refs")?;
     ensure_store_dir(&root.join(FS_FILES_DIR), "fs-files")?;
     ensure_store_dir(&root.join(FS_TREES_DIR), "fs-trees")?;
@@ -368,7 +351,6 @@ fn validate_store_layout(root: &Path) -> Result<(), StoreError> {
     validate_store_dir(&root.join(OBJECTS_DIR), "objects")?;
     validate_store_dir(&root.join(BUILDS_DIR), "builds")?;
     validate_store_dir(&root.join(REUSES_DIR), "reuses")?;
-    validate_store_dir(&root.join(OBJECT_RECORDS_DIR), "object-records")?;
     validate_store_dir(&root.join(OBJECT_REFS_DIR), "object-refs")?;
     validate_store_dir(&root.join(FS_FILES_DIR), "fs-files")?;
     validate_store_dir(&root.join(FS_TREES_DIR), "fs-trees")?;

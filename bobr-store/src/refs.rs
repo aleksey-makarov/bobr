@@ -127,8 +127,8 @@ fn load_mapping_object_hash(kind: &str, ref_path: &Path) -> Result<Option<Object
 
 /// Publishes complete existing content under the current build identity.
 ///
-/// A neutral local object record is written first, followed by every supplied
-/// reuse mapping, the build mapping, and the user-facing object ref. Callers
+/// Writes every supplied reuse mapping, the build mapping, and the
+/// user-facing object ref. Callers
 /// may pass every reuse key that resolved to `object_hash`; duplicates are
 /// harmless and removed in first-input order.
 pub fn publish_existing_build(
@@ -137,15 +137,9 @@ pub fn publish_existing_build(
     reuse_keys: &[ReuseKey],
     object_hash: ObjectHash,
     object_ref_name: &str,
-    run_id: &str,
 ) -> Result<(), StoreError> {
     validate_ref_name(object_ref_name)?;
-    if !store.object_is_complete(object_hash)? {
-        return Err(StoreError::InvalidData(format!(
-            "cannot publish incomplete object '{object_hash}'"
-        )));
-    }
-    crate::record::record_existing_object(store, object_hash, run_id)?;
+    require_complete_object(store, object_hash)?;
     let mut seen = std::collections::HashSet::new();
     for reuse_key in reuse_keys {
         if seen.insert(*reuse_key) {
@@ -158,34 +152,38 @@ pub fn publish_existing_build(
 
 /// Publishes a build mapping for complete content already in the working store.
 ///
-/// A neutral local object record is written before the mapping becomes
-/// visible. Unlike [`publish_existing_build`], this narrow operation does not
-/// create a user-facing object ref.
+/// Updates only the build mapping.
 pub fn publish_existing_build_mapping(
     store: &Store,
     build_key: BuildKey,
     object_hash: ObjectHash,
-    run_id: &str,
 ) -> Result<(), StoreError> {
-    crate::record::record_existing_object(store, object_hash, run_id)?;
+    require_complete_object(store, object_hash)?;
     store_build_ref(store, build_key, object_hash)
 }
 
 /// Publishes reuse and current-build mappings for complete existing content.
-///
-/// A neutral local object record is written before either mapping becomes
-/// visible. This is the store-side atomic boundary used after secondary
-/// content acquisition.
 pub fn publish_existing_reuse_mapping(
     store: &Store,
     build_key: BuildKey,
     reuse_key: ReuseKey,
     object_hash: ObjectHash,
-    run_id: &str,
 ) -> Result<(), StoreError> {
-    crate::record::record_existing_object(store, object_hash, run_id)?;
+    require_complete_object(store, object_hash)?;
     store_reuse_ref(store, reuse_key, object_hash)?;
     store_build_ref(store, build_key, object_hash)
+}
+
+pub(crate) fn require_complete_object(
+    store: &Store,
+    object_hash: ObjectHash,
+) -> Result<(), StoreError> {
+    if !store.object_is_complete(object_hash)? {
+        return Err(StoreError::InvalidData(format!(
+            "cannot publish incomplete object '{object_hash}'"
+        )));
+    }
+    Ok(())
 }
 
 /// Updates the current object ref for `object_ref_name`.

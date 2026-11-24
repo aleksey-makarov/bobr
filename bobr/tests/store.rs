@@ -4,8 +4,8 @@ mod support;
 use bobr_store::{Store, load_build_object_hash};
 use std::fs;
 use support::{
-    build_key_for_object, build_ref_count, execute_request, object_record_count, remove_build_ref,
-    store_root, tree_file_recipe, write_request,
+    build_key_for_object, build_ref_count, execute_request, remove_build_ref, store_root,
+    tree_file_recipe, write_request,
 };
 use tempfile::tempdir;
 
@@ -44,7 +44,6 @@ fn second_run_reuses_canonical_object_when_build_mapping_is_missing() {
     let first = execute_request(&request_path).unwrap();
     let layout = Store::create(&store_root(workspace.path())).unwrap();
     let build_key = build_key_for_object(workspace.path(), first);
-    let object_records_after_first = object_record_count(workspace.path());
     let objects_after_first = fs::read_dir(store_root(workspace.path()).join("objects"))
         .unwrap()
         .count();
@@ -52,15 +51,12 @@ fn second_run_reuses_canonical_object_when_build_mapping_is_missing() {
     remove_build_ref(workspace.path(), build_key);
 
     let second = execute_request(&request_path).unwrap();
-    let object_records_after_second = object_record_count(workspace.path());
     let objects_after_second = fs::read_dir(store_root(workspace.path()).join("objects"))
         .unwrap()
         .count();
     let builds_after_second = build_ref_count(workspace.path());
 
     assert_eq!(first, second);
-    assert_eq!(object_records_after_first, 1);
-    assert_eq!(object_records_after_second, 1);
     assert_eq!(objects_after_first, 1);
     assert_eq!(objects_after_second, 1);
     assert_eq!(builds_after_second, 1);

@@ -1,4 +1,3 @@
-use crate::record::{ObjectRecord, ObjectRecordSchemaV4};
 use crate::{Store, StoreError};
 use bobr_core::fsutil as private_fs;
 use bobr_core::{BuildKey, ObjectHash, ReuseKey};
@@ -220,28 +219,18 @@ fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
 
 /// Imports a staged object and records it as a newly materialized build.
 ///
-/// The operation imports `staged_path`, stores the object record, writes the
-/// reuse and build mappings, and updates `object-refs/<name>`
+/// The operation imports `staged_path`, writes the reuse and build mappings,
+/// and updates `object-refs/<name>`
 /// for the materialized object.
 pub fn import_build(
     store: &Store,
     build_key: BuildKey,
     reuse_key: ReuseKey,
-    inputs: Vec<ObjectHash>,
     staged_path: &Path,
     object_ref_name: &str,
-    run_id: &str,
 ) -> Result<ObjectHash, StoreError> {
     crate::validate_ref_name(object_ref_name)?;
     let object_hash = import_object(store, staged_path)?;
-    let object_record = ObjectRecord {
-        schema: ObjectRecordSchemaV4,
-        build_key,
-        object_hash,
-        run_id: Some(run_id.to_string()),
-        inputs,
-    };
-    crate::record::store_object_record(store, &object_record)?;
     crate::refs::store_reuse_ref(store, reuse_key, object_hash)?;
     crate::refs::store_build_ref(store, build_key, object_hash)?;
     crate::refs::update_object_ref(store, object_ref_name, object_hash)?;

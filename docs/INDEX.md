@@ -32,8 +32,7 @@
    behavior.
 
 8. [Store](./STORE.md)
-   Content-addressed store, build identity, canonical object records, reuse
-   mappings, and name refs.
+   Content-addressed store, build identity, reuse mappings, and name refs.
 
 9. [Remote repositories](./REMOTE_REPOSITORY/OVERVIEW.md)
    Publishing complete stores as authenticated content-addressed caches:

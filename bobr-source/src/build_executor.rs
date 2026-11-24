@@ -217,9 +217,7 @@ pub struct StagedBuilderOutput {
     build_key: BuildKey,
     name: String,
     reuse_key: ReuseKey,
-    input_hashes: BTreeMap<String, ObjectHash>,
     staged_path: PathBuf,
-    run_id: String,
     started_at: Instant,
     terminal: BuilderTerminalGuard,
     _scratch: BuilderScratchGuard,
@@ -358,10 +356,8 @@ pub fn publish_builder_output(
         store,
         output.build_key,
         output.reuse_key,
-        output.input_hashes.values().copied().collect(),
         &output.staged_path,
         &output.name,
-        &output.run_id,
     );
     match result {
         Ok(object_hash) => {
@@ -501,9 +497,7 @@ pub fn execute_builder_staged(
         build_key: subject.build_key(),
         name: subject.name().to_string(),
         reuse_key: execution.reuse_key,
-        input_hashes: execution.input_hashes,
         staged_path,
-        run_id: execution.run.run_id().to_string(),
         started_at,
         terminal,
         _scratch: scratch,

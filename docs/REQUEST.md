@@ -47,8 +47,8 @@ The request is a single JSON object:
   [Build logging](./LOGGING.md))
 - `work` — this run's work directory: an absolute path to an existing directory,
   which `bobr` fills with one scratch directory per subject
-- `run_id` — what to call this run; recorded in the object records it writes and
-  in each subject's `meta.json`. It must start with an ASCII letter or digit and
+- `run_id` — the run identifier recorded in each subject's `meta.json`. It
+  must start with an ASCII letter or digit and
   may contain only ASCII letters, digits, `.`, `_`, and `-`, up to 64 characters
 - `quiet` — optional bool; suppress the live progress log
 - `jobs` — optional positive integer; limit on parallel builder execution

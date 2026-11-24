@@ -1345,7 +1345,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exact_remote_hit_publishes_local_record_and_build_mapping() {
+    async fn exact_remote_hit_imports_content_and_publishes_build_mapping() {
         let fixture = fixture();
         let mapping = NamedMappingProvider::new(
             "remote",
@@ -1360,13 +1360,8 @@ mod tests {
                 LocalIoScheduler::new(2, CancellationToken::new().unwrap()).unwrap(),
             )),
         );
-        let resolver = SecondaryResolver::new(
-            fixture.working.clone(),
-            "remote-test",
-            vec![mapping],
-            vec![content],
-        )
-        .unwrap();
+        let resolver =
+            SecondaryResolver::new(fixture.working.clone(), vec![mapping], vec![content]).unwrap();
 
         let report = resolver
             .resolve_builds(&[fixture.build_key])
@@ -1382,10 +1377,8 @@ mod tests {
         assert!(
             fixture
                 .working
-                .root()
-                .join("object-records")
-                .join(format!("{}.json", fixture.object_hash))
-                .is_file()
+                .object_is_complete(fixture.object_hash)
+                .unwrap()
         );
     }
 
@@ -1406,13 +1399,8 @@ mod tests {
                 LocalIoScheduler::new(2, CancellationToken::new().unwrap()).unwrap(),
             )),
         );
-        let resolver = SecondaryResolver::new(
-            fixture.working.clone(),
-            "remote-reuse-test",
-            vec![mapping],
-            vec![content],
-        )
-        .unwrap();
+        let resolver =
+            SecondaryResolver::new(fixture.working.clone(), vec![mapping], vec![content]).unwrap();
 
         let query = ReuseQuery {
             build_key: current_build_key,
@@ -1690,7 +1678,6 @@ mod tests {
         );
         let resolver = SecondaryResolver::new(
             working.clone(),
-            "remote-tree-test",
             vec![NamedMappingProvider::new(
                 "remote",
                 Arc::new(RemoteMappingProvider::new(backend.clone())),

@@ -8,7 +8,7 @@ use bobr_store::fs_tree::{FsFileHash, FsTreeEntry, FsTreeManifest, read_manifest
 use bobr_store::{
     ContentImportOutcome, ContentSource, ContentTransferMode, LocalRepository, ReadOnlyStore,
     Store, StoreError, TrustedKeyIndex, TrustedResolution, publish_existing_build_mapping,
-    publish_existing_reuse_mapping, record_existing_object,
+    publish_existing_reuse_mapping,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -583,7 +583,6 @@ pub struct ReuseQuery {
 #[derive(Debug)]
 pub struct SecondaryResolver {
     working: Store,
-    run_id: String,
     mapping_providers: Vec<NamedMappingProvider>,
     sources: Vec<NamedContentProvider>,
 }
@@ -603,12 +602,9 @@ impl SecondaryResolver {
     /// Creates a resolver and validates unique, non-empty capability names.
     ///
     /// The same name may appear once in each list because one configured local
-    /// store normally contributes both independent capabilities. `run_id` is
-    /// written into neutral local object records after successful acquisition;
-    /// records from mapping providers are never opened or copied.
+    /// store normally contributes both independent capabilities.
     pub fn new(
         working: Store,
-        run_id: impl Into<String>,
         mapping_providers: Vec<NamedMappingProvider>,
         sources: Vec<NamedContentProvider>,
     ) -> Result<Self, StoreError> {
@@ -622,7 +618,6 @@ impl SecondaryResolver {
         )?;
         Ok(Self {
             working,
-            run_id: run_id.into(),
             mapping_providers,
             sources,
         })
@@ -763,7 +758,6 @@ impl SecondaryResolver {
         let mut reports = Vec::with_capacity(hashes.len());
         for hash in hashes {
             if self.working.object_is_complete(hash)? {
-                record_existing_object(&self.working, hash, &self.run_id)?;
                 reports.push(KnownObjectResolution {
                     object_hash: hash,
                     content_sources: Vec::new(),
@@ -775,8 +769,10 @@ impl SecondaryResolver {
             let acquired = self
                 .acquire_candidate(hash, &availability, &mut progress)
                 .await?;
-            if acquired.is_some() {
-                record_existing_object(&self.working, hash, &self.run_id)?;
+            if acquired.is_some() && !self.working.object_is_complete(hash)? {
+                return Err(StoreError::InvalidData(format!(
+                    "acquired object '{hash}' is incomplete in the working store"
+                )));
             }
             reports.push(match acquired {
                 Some(acquired) => KnownObjectResolution {
@@ -836,11 +832,10 @@ impl SecondaryResolver {
         for group in groups {
             reports.push(
                 self.resolve_group(group, &availability, |candidate| {
-                    promote_build(
+                    publish_existing_build_mapping(
                         &self.working,
                         candidate.key,
                         candidate.object_hash,
-                        &self.run_id,
                     )
                 })
                 .await?,
@@ -913,12 +908,11 @@ impl SecondaryResolver {
         for group in groups {
             reports.push(
                 self.resolve_group(group, &availability, |candidate| {
-                    promote_reuse(
+                    publish_existing_reuse_mapping(
                         &self.working,
                         candidate.key.build_key,
                         candidate.key.reuse_key,
                         candidate.object_hash,
-                        &self.run_id,
                     )
                 })
                 .await?,
@@ -1441,37 +1435,6 @@ fn transferred_path_stats(path: &Path) -> Result<(u64, u64), StoreError> {
     Ok((files, bytes))
 }
 
-fn promote_build(
-    working: &Store,
-    build_key: BuildKey,
-    object_hash: ObjectHash,
-    run_id: &str,
-) -> Result<(), StoreError> {
-    ensure_promotable(working, object_hash)?;
-    publish_existing_build_mapping(working, build_key, object_hash, run_id)
-}
-
-fn promote_reuse(
-    working: &Store,
-    build_key: BuildKey,
-    reuse_key: ReuseKey,
-    object_hash: ObjectHash,
-    run_id: &str,
-) -> Result<(), StoreError> {
-    ensure_promotable(working, object_hash)?;
-    publish_existing_reuse_mapping(working, build_key, reuse_key, object_hash, run_id)
-}
-
-fn ensure_promotable(working: &Store, object_hash: ObjectHash) -> Result<(), StoreError> {
-    if !working.object_is_complete(object_hash)? {
-        return Err(StoreError::InvalidData(format!(
-            "cannot promote mapping for incomplete working object '{}'",
-            object_hash
-        )));
-    }
-    Ok(())
-}
-
 fn unique_in_order<K>(values: &[K]) -> Vec<K>
 where
     K: Copy + Eq + Hash,
@@ -1526,7 +1489,6 @@ mod tests {
         LocalCopyContentSource, LocalHardlinkContentSource, LocalRepository, LocalTrustedKeyIndex,
         ReadOnlyStore, import_build, load_build_object_hash, load_reuse_object_hash,
     };
-    use serde_json::Value;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
     use std::str::FromStr;
@@ -1549,13 +1511,6 @@ mod tests {
 
     fn local_repository(path: &Path) -> LocalRepository {
         LocalRepository::new(ReadOnlyStore::open(path).unwrap())
-    }
-
-    fn object_record_path(store: &Store, hash: ObjectHash) -> PathBuf {
-        store
-            .root()
-            .join("object-records")
-            .join(format!("{}.json", hash.to_hex()))
     }
 
     fn local_io() -> LocalIoScheduler {
@@ -1584,16 +1539,7 @@ mod tests {
         staged: &Path,
     ) -> ObjectHash {
         fs::write(staged, bytes).unwrap();
-        import_build(
-            store,
-            build,
-            reuse,
-            Vec::new(),
-            staged,
-            &format!("object-{}", build),
-            "test-run",
-        )
-        .unwrap()
+        import_build(store, build, reuse, staged, &format!("object-{}", build)).unwrap()
     }
 
     fn index(name: &str, root: &Path) -> NamedMappingProvider {
@@ -1637,7 +1583,7 @@ mod tests {
         indexes: Vec<NamedMappingProvider>,
         sources: Vec<NamedContentProvider>,
     ) -> SecondaryResolver {
-        SecondaryResolver::new(working, "test-run", indexes, sources).unwrap()
+        SecondaryResolver::new(working, indexes, sources).unwrap()
     }
 
     #[derive(Debug)]
@@ -2115,15 +2061,6 @@ mod tests {
             load_build_object_hash(&working, build).unwrap(),
             Some(object_hash)
         );
-        let local_record: Value =
-            serde_json::from_slice(&fs::read(object_record_path(&working, object_hash)).unwrap())
-                .unwrap();
-        assert_eq!(
-            local_record["build_key"],
-            BuildKey::from_object_hash(object_hash).to_string()
-        );
-        assert_eq!(local_record["run_id"], "test-run");
-        assert_eq!(local_record["inputs"], serde_json::json!([]));
     }
 
     #[tokio::test]
@@ -2166,11 +2103,10 @@ mod tests {
                 if content_source == "broken-remote"
         ));
         assert!(working.object_is_complete(hash).unwrap());
-        assert!(object_record_path(&working, hash).is_file());
     }
 
     #[tokio::test]
-    async fn known_secondary_content_gets_a_new_neutral_working_record() {
+    async fn known_secondary_content_is_imported_into_working_store() {
         let temp = tempdir().unwrap();
         let secondary_root = temp.path().join("secondary");
         let working_root = temp.path().join("working");
@@ -2196,15 +2132,7 @@ mod tests {
             .remove(0);
 
         assert_eq!(resolution.outcome, Some(ContentImportOutcome::Imported));
-        let local_record: Value =
-            serde_json::from_slice(&fs::read(object_record_path(&working, object_hash)).unwrap())
-                .unwrap();
-        assert_eq!(
-            local_record["build_key"],
-            BuildKey::from_object_hash(object_hash).to_string()
-        );
-        assert_eq!(local_record["run_id"], "test-run");
-        assert_eq!(local_record["inputs"], serde_json::json!([]));
+        assert!(working.object_is_complete(object_hash).unwrap());
     }
 
     #[tokio::test]
@@ -2383,7 +2311,6 @@ mod tests {
         assert!(report.resolved.is_none());
         assert_eq!(report.unavailable, [object_hash]);
         assert_eq!(load_build_object_hash(&working, build).unwrap(), None);
-        assert!(!object_record_path(&working, object_hash).exists());
     }
 
     #[tokio::test]
@@ -2446,10 +2373,8 @@ mod tests {
             &repository,
             build_key('2'),
             reuse_key('3'),
-            Vec::new(),
             &staged_manifest,
             "manifest",
-            "test-run",
         )
         .unwrap();
         let resolver = resolver(
@@ -2513,10 +2438,8 @@ mod tests {
             &manifest_store,
             build,
             reuse_key('5'),
-            Vec::new(),
             &staged_manifest,
             "manifest",
-            "test-run",
         )
         .unwrap();
         let source_fs_file = manifest_store.fs_file_path(fs_file_hash);
@@ -2575,7 +2498,6 @@ mod tests {
         let working = empty_store(&working_root);
         let duplicate = SecondaryResolver::new(
             working.clone(),
-            "test-run",
             vec![index("same", &root), index("same", &root)],
             Vec::new(),
         )
@@ -2587,8 +2509,7 @@ mod tests {
         );
 
         let empty =
-            SecondaryResolver::new(working, "test-run", Vec::new(), vec![source("", &root)])
-                .unwrap_err();
+            SecondaryResolver::new(working, Vec::new(), vec![source("", &root)]).unwrap_err();
         assert!(empty.to_string().contains("name must not be empty"));
     }
 }

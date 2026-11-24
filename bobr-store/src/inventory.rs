@@ -47,7 +47,7 @@ impl ReadOnlyStore {
     /// Scans and validates all publishable content and mappings in the store.
     ///
     /// The caller must keep the store quiescent for the duration of the scan.
-    /// Derived trees, logs, records, and convenience references are ignored.
+    /// Derived trees, logs, and convenience references are ignored.
     pub fn inventory(&self) -> Result<StoreInventory, StoreError> {
         let objects = scan_objects(self.root())?;
         let files = scan_fs_files(self.root())?;
@@ -348,10 +348,8 @@ mod tests {
             &store,
             build,
             ReuseKey::from_bytes([8; 32]),
-            Vec::new(),
             &source,
             "test",
-            "run",
         )
         .unwrap();
 

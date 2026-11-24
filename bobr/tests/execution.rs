@@ -19,9 +19,8 @@ use std::time::Duration;
 use std::time::Instant;
 use support::{
     base_image_recipe, build_key_for_object, build_ref_count, execute_request, group_recipe,
-    last_run_logs_dir, object_record_exists, recipe_node, remove_build_ref, remove_object_record,
-    source_recipe, spawn_test_oci_registry, store_root, tree_file_recipe, write_request,
-    write_request_with_options,
+    last_run_logs_dir, recipe_node, remove_build_ref, source_recipe, spawn_test_oci_registry,
+    store_root, tree_file_recipe, write_request, write_request_with_options,
 };
 #[cfg(feature = "integration-tests")]
 use support::{tree_directory_recipe, tree_symlink_recipe};
@@ -126,7 +125,6 @@ fn group_root_builds_independent_inputs() {
     let layout = Store::create(&store_root(workspace.path())).unwrap();
     let root_hash = object_ref_hash(workspace.path(), "all-targets");
     assert_eq!(root_hash, realized);
-    assert!(object_record_exists(workspace.path(), root_hash));
     assert_eq!(
         fs::read(layout.object_path(root_hash).unwrap().unwrap()).unwrap(),
         b""
@@ -861,7 +859,6 @@ fn source_path_file_materializes_known_object_with_source_build_mapping() {
         .unwrap()
         .expect("expected source build mapping");
     assert_eq!(resolved, object_hash);
-    assert!(object_record_exists(workspace.path(), realized));
     assert_eq!(build_ref_count(workspace.path()), 1);
 }
 
@@ -911,11 +908,10 @@ fn source_path_tar_materializes_unpacked_tree_with_source_build_mapping() {
         fs::read_to_string(object_path.join("pkg/README.txt")).unwrap(),
         "hello tar source\n"
     );
-    assert!(object_record_exists(workspace.path(), realized));
 }
 
 #[test]
-fn source_http_mismatch_imports_actual_object_without_canonical_record() {
+fn source_http_mismatch_imports_actual_object_without_publishing_declared_mapping() {
     let workspace = tempdir().unwrap();
     let source_tar = {
         let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -947,14 +943,14 @@ fn source_http_mismatch_imports_actual_object_without_canonical_record() {
 
     let layout = Store::create(&store_root(workspace.path())).unwrap();
     assert!(object_path_exists(&layout, actual_hash.parse().unwrap()));
-    assert!(!object_record_exists(
-        workspace.path(),
-        wrong_hash.parse().unwrap()
-    ));
+    assert_eq!(
+        load_build_object_hash(&layout, source_build_key(wrong_hash.parse().unwrap())).unwrap(),
+        None
+    );
 }
 
 #[test]
-fn source_oci_registry_mismatch_imports_actual_object_without_canonical_record() {
+fn source_oci_registry_mismatch_imports_actual_object_without_publishing_declared_mapping() {
     let workspace = tempdir().unwrap();
     let (_oci_server, image_ref, pinned_digest, actual_hash) = spawn_test_oci_registry();
     let wrong_hash = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -970,10 +966,10 @@ fn source_oci_registry_mismatch_imports_actual_object_without_canonical_record()
 
     let layout = Store::create(&store_root(workspace.path())).unwrap();
     assert!(object_path_exists(&layout, actual_hash.parse().unwrap()));
-    assert!(!object_record_exists(
-        workspace.path(),
-        wrong_hash.parse().unwrap()
-    ));
+    assert_eq!(
+        load_build_object_hash(&layout, source_build_key(wrong_hash.parse().unwrap())).unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -1074,10 +1070,10 @@ fn source_path_mismatch_imports_actual_object_for_follow_up_reuse() {
 
     let layout = Store::create(&store_root(workspace.path())).unwrap();
     assert!(object_path_exists(&layout, actual_hash));
-    assert!(!object_record_exists(
-        workspace.path(),
-        wrong_hash.parse().unwrap()
-    ));
+    assert_eq!(
+        load_build_object_hash(&layout, source_build_key(wrong_hash.parse().unwrap())).unwrap(),
+        None
+    );
 
     write_request(
         &request_path,
@@ -1178,9 +1174,8 @@ fn source_without_origin_republishes_existing_object() {
         workspace.path(),
         build_key_for_object(workspace.path(), first),
     );
-    remove_object_record(workspace.path(), first);
 
-    let request_path = workspace.path().join("source-cutoff-missing-record.json");
+    let request_path = workspace.path().join("source-cutoff.json");
     write_request(
         &request_path,
         &json!({
@@ -1192,13 +1187,16 @@ fn source_without_origin_republishes_existing_object() {
 
     let second = execute_request(&request_path).unwrap();
     assert_eq!(second, object_hash);
-    assert!(object_record_exists(workspace.path(), second));
+    assert_eq!(
+        build_key_for_object(workspace.path(), second),
+        source_build_key(object_hash)
+    );
 }
 
 #[test]
 fn source_without_origin_requires_existing_object() {
     let workspace = tempdir().unwrap();
-    let request_path = workspace.path().join("source-cutoff-missing-record.json");
+    let request_path = workspace.path().join("source-cutoff.json");
     write_request(
         &request_path,
         &json!({

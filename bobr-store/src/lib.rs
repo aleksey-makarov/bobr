@@ -2,7 +2,7 @@
 //!
 //! This crate is the public boundary for operations that create, inspect, or
 //! mutate a `bobr` store. It owns store initialization, object import,
-//! build/reuse identifiers, object records, publication references, and the
+//! build/reuse identifiers, publication references, and the
 //! future manifest-addressed `fs-tree` storage API.
 //!
 //! The crate intentionally does not provide general-purpose filesystem
@@ -23,7 +23,6 @@ pub mod fs_tree;
 mod inventory;
 mod local_content;
 mod object;
-mod record;
 mod ref_name;
 mod refs;
 mod secondary;
@@ -35,7 +34,6 @@ pub use error::StoreError;
 pub use inventory::{StoreInventory, StoredFsFile, StoredObject};
 pub use local_content::RepositoryObjectStaging;
 pub use object::import_build;
-pub use record::record_existing_object;
 pub use ref_name::validate_ref_name;
 pub use refs::{
     load_build_object_hash, load_reuse_object_hash, publish_existing_build,
@@ -45,7 +43,7 @@ pub use secondary::{
     ContentImportOutcome, ContentSource, ContentTransferMode, LocalHardlinkContentSource,
     LocalRepository, LocalTrustedKeyIndex, TrustedKeyIndex, TrustedResolution,
 };
-pub use source::{SourceImportOutcome, import_source_object, record_existing_source_object};
+pub use source::{SourceImportOutcome, import_source_object, publish_existing_source};
 pub use store::{ReadOnlyStore, Store};
 
 /// Returns namespace runtime functions used by store import and inspection.

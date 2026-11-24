@@ -91,10 +91,8 @@ mod tests {
             &store,
             "0".repeat(64).parse().unwrap(),
             "0".repeat(64).parse().unwrap(),
-            Vec::new(),
             &staged_manifest,
             "staged-object",
-            "test-run",
         )
         .unwrap();
 

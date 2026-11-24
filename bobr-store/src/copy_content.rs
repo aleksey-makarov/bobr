@@ -415,16 +415,7 @@ mod tests {
     }
 
     fn publish(store: &Store, staged: &Path, name: &str) -> ObjectHash {
-        import_build(
-            store,
-            build_key('1'),
-            reuse_key('2'),
-            Vec::new(),
-            staged,
-            name,
-            "test-run",
-        )
-        .unwrap()
+        import_build(store, build_key('1'), reuse_key('2'), staged, name).unwrap()
     }
 
     fn assert_independent_inodes(source: &Path, destination: &Path) {

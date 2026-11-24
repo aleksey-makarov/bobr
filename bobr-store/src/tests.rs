@@ -18,19 +18,8 @@ fn create_test_store(root: &Path) -> Store {
     Store::create(&store_root).unwrap()
 }
 
-/// Stands in for the run id a driver would stamp into object records.
-const TEST_RUN_ID: &str = "test-run";
-
 fn fs_files_dir(store: &Store) -> PathBuf {
     store.root().join(store::FS_FILES_DIR)
-}
-
-fn fs_trees_dir(store: &Store) -> PathBuf {
-    store.root().join(store::FS_TREES_DIR)
-}
-
-fn fs_tree_refs_dir(store: &Store) -> PathBuf {
-    store.root().join(store::FS_TREE_REFS_DIR)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -62,7 +51,7 @@ fn source_build_key_uses_object_hash_bytes() {
 }
 
 #[test]
-fn import_build_reuses_existing_object_record_via_new_build_mapping() {
+fn import_build_reuses_existing_object_via_new_build_mapping() {
     let temp = tempdir().unwrap();
     let layout = create_test_store(temp.path());
 
@@ -79,7 +68,6 @@ fn import_build_reuses_existing_object_record_via_new_build_mapping() {
         ),
         reuse_key,
         &first_stage,
-        vec![],
     );
 
     let second_stage = temp.path().join("second.txt");
@@ -94,7 +82,6 @@ fn import_build_reuses_existing_object_record_via_new_build_mapping() {
         ),
         reuse_key,
         &second_stage,
-        vec![],
     );
 
     assert_eq!(first.object_hash, second.object_hash);
@@ -123,7 +110,7 @@ fn import_build_reuses_existing_object_record_via_new_build_mapping() {
 }
 
 #[test]
-fn import_build_writes_build_record_and_object_ref() {
+fn import_build_writes_build_mapping_and_object_ref() {
     let temp = tempdir().unwrap();
     let layout = create_test_store(temp.path());
 
@@ -145,13 +132,10 @@ fn import_build_writes_build_record_and_object_ref() {
             &[],
         ),
         &stage,
-        vec![],
     );
 
     let build_ref_path = layout.build_ref_path(published.build_key);
-    let object_record_path = layout.object_record_path(published.object_hash);
     assert!(build_ref_path.exists());
-    assert!(object_record_path.exists());
     assert_eq!(
         fs::read_link(&build_ref_path).unwrap(),
         PathBuf::from("..")
@@ -168,7 +152,7 @@ fn import_build_writes_build_record_and_object_ref() {
 }
 
 #[test]
-fn mapping_loaders_validate_object_targets_without_reading_object_records() {
+fn mapping_loaders_validate_symlink_targets() {
     let temp = tempdir().unwrap();
     let layout = create_test_store(temp.path());
 
@@ -176,8 +160,7 @@ fn mapping_loaders_validate_object_targets_without_reading_object_records() {
     fs::write(&stage, b"echo hi\n").unwrap();
     let build_key = build_key_for("CasTest", json!({ "kind": "sandbox-script" }), &[]);
     let reuse_key = reuse_key_for("CasTest", json!({ "kind": "sandbox-script" }), &[]);
-    let published =
-        materialize_named_test_build(&layout, "script", build_key, reuse_key, &stage, vec![]);
+    let published = materialize_named_test_build(&layout, "script", build_key, reuse_key, &stage);
     let canonical_target = fs::read_link(layout.build_ref_path(build_key)).unwrap();
     let non_canonical_target = PathBuf::from("..")
         .join("not-objects")
@@ -195,7 +178,6 @@ fn mapping_loaders_validate_object_targets_without_reading_object_records() {
 
     replace_symlink(&canonical_target, &layout.build_ref_path(build_key)).unwrap();
     replace_symlink(&canonical_target, &layout.reuse_ref_path(reuse_key)).unwrap();
-    fs::remove_file(layout.object_record_path(published.object_hash)).unwrap();
     assert_eq!(
         load_build_object_hash(&layout, build_key).unwrap(),
         Some(published.object_hash)
@@ -204,20 +186,6 @@ fn mapping_loaders_validate_object_targets_without_reading_object_records() {
         load_reuse_object_hash(&layout, reuse_key).unwrap(),
         Some(published.object_hash)
     );
-    fs::write(
-        layout.object_record_path(published.object_hash),
-        b"not json\n",
-    )
-    .unwrap();
-    assert_eq!(
-        load_build_object_hash(&layout, build_key).unwrap(),
-        Some(published.object_hash)
-    );
-    assert_eq!(
-        load_reuse_object_hash(&layout, reuse_key).unwrap(),
-        Some(published.object_hash)
-    );
-
     fs::remove_file(layout.object_path(published.object_hash).unwrap().unwrap()).unwrap();
     assert_eq!(
         load_build_object_hash(&layout, build_key).unwrap(),
@@ -251,30 +219,31 @@ fn mapping_loaders_distinguish_missing_entries_from_non_symlinks() {
 }
 
 #[test]
-fn neutral_record_requires_existing_object() {
+fn publish_build_mapping_requires_existing_object() {
     let temp = tempdir().unwrap();
     let layout = create_test_store(temp.path());
     let object_hash =
         parse_object_hash("1111111111111111111111111111111111111111111111111111111111111111");
 
-    let error = record_existing_object(&layout, object_hash, TEST_RUN_ID).unwrap_err();
+    let build_key = BuildKey::from_object_hash(object_hash);
+    let error = publish_existing_build_mapping(&layout, build_key, object_hash).unwrap_err();
 
-    assert!(matches!(error, StoreError::Io(message) if message.contains("object")));
-    assert!(!layout.object_record_path(object_hash).exists());
+    assert!(
+        matches!(error, StoreError::InvalidData(message) if message.contains("incomplete object"))
+    );
+    assert_eq!(load_build_object_hash(&layout, build_key).unwrap(), None);
 }
 
 #[test]
-fn record_existing_source_object_returns_none_when_object_absent() {
+fn publish_existing_source_returns_none_when_object_absent() {
     let temp = tempdir().unwrap();
     let layout = create_test_store(temp.path());
     let object_hash =
         parse_object_hash("1111111111111111111111111111111111111111111111111111111111111111");
 
-    let recorded =
-        record_existing_source_object(&layout, object_hash, "source", TEST_RUN_ID).unwrap();
+    let recorded = publish_existing_source(&layout, object_hash, "source").unwrap();
 
     assert!(recorded.is_none());
-    assert!(!layout.object_record_path(object_hash).exists());
     assert!(
         load_build_object_hash(&layout, BuildKey::from_object_hash(object_hash))
             .unwrap()
@@ -283,19 +252,17 @@ fn record_existing_source_object_returns_none_when_object_absent() {
 }
 
 #[test]
-fn record_existing_source_object_reuses_canonical_record() {
+fn publish_existing_source_updates_build_mapping_and_object_ref() {
     let temp = tempdir().unwrap();
     let layout = create_test_store(temp.path());
     let stage = temp.path().join("source.txt");
     fs::write(&stage, b"hello").unwrap();
     let object_hash = import_object(&layout, &stage).unwrap();
-    record_existing_object(&layout, object_hash, TEST_RUN_ID).unwrap();
 
-    let hit = record_existing_source_object(&layout, object_hash, "source", TEST_RUN_ID)
+    let hit = publish_existing_source(&layout, object_hash, "source")
         .unwrap()
         .expect("expected source hit");
     assert_eq!(hit, object_hash);
-    assert!(layout.object_record_path(object_hash).is_file());
     let resolved = load_build_object_hash(&layout, BuildKey::from_object_hash(object_hash))
         .unwrap()
         .expect("expected source build mapping");
@@ -309,49 +276,20 @@ fn record_existing_source_object_reuses_canonical_record() {
 }
 
 #[test]
-fn record_existing_source_object_records_existing_object_as_source_object() {
-    let temp = tempdir().unwrap();
-    let layout = create_test_store(temp.path());
-    let stage = temp.path().join("source.txt");
-    fs::write(&stage, b"hello").unwrap();
-    let object_hash = import_object(&layout, &stage).unwrap();
-    let object_record_path = layout.object_record_path(object_hash);
-    assert!(!object_record_path.exists());
-
-    let hit = record_existing_source_object(&layout, object_hash, "source", TEST_RUN_ID)
-        .unwrap()
-        .expect("expected source hit");
-    assert_eq!(hit, object_hash);
-    assert!(object_record_path.exists());
-    let resolved = load_build_object_hash(&layout, BuildKey::from_object_hash(object_hash))
-        .unwrap()
-        .expect("expected source build mapping");
-    assert_eq!(resolved, object_hash);
-    assert_eq!(
-        fs::read_link(layout.object_refs_dir().join("source")).unwrap(),
-        PathBuf::from("..")
-            .join(OBJECTS_DIR)
-            .join(object_hash.to_hex())
-    );
-}
-
-#[test]
-fn import_source_object_on_match_imports_object_and_writes_canonical_record() {
+fn import_source_object_on_match_imports_object_and_publishes_source_refs() {
     let temp = tempdir().unwrap();
     let layout = create_test_store(temp.path());
     let stage = temp.path().join("source.txt");
     fs::write(&stage, b"hello").unwrap();
     let object_hash = hash_path(&stage).unwrap();
 
-    let outcome =
-        import_source_object(&layout, object_hash, &stage, "source", TEST_RUN_ID).unwrap();
+    let outcome = import_source_object(&layout, object_hash, &stage, "source").unwrap();
 
     let SourceImportOutcome::Matched(matched_hash) = outcome else {
         panic!("expected source import match");
     };
     assert_eq!(matched_hash, object_hash);
     assert!(layout.object_path_unchecked(object_hash).exists());
-    assert!(layout.object_record_path(object_hash).exists());
     let resolved = load_build_object_hash(&layout, BuildKey::from_object_hash(object_hash))
         .unwrap()
         .expect("expected source build mapping");
@@ -366,7 +304,7 @@ fn import_source_object_on_match_imports_object_and_writes_canonical_record() {
 }
 
 #[test]
-fn import_source_object_on_mismatch_imports_actual_object_without_declared_record() {
+fn import_source_object_on_mismatch_imports_actual_object_without_publishing_source_refs() {
     let temp = tempdir().unwrap();
     let layout = create_test_store(temp.path());
     let stage = temp.path().join("source.txt");
@@ -376,8 +314,7 @@ fn import_source_object_on_mismatch_imports_actual_object_without_declared_recor
         parse_object_hash("1111111111111111111111111111111111111111111111111111111111111111");
     assert_ne!(actual_hash, declared_hash);
 
-    let outcome =
-        import_source_object(&layout, declared_hash, &stage, "source", TEST_RUN_ID).unwrap();
+    let outcome = import_source_object(&layout, declared_hash, &stage, "source").unwrap();
 
     let SourceImportOutcome::Mismatched {
         actual_hash: imported_hash,
@@ -387,8 +324,6 @@ fn import_source_object_on_mismatch_imports_actual_object_without_declared_recor
     };
     assert_eq!(imported_hash, actual_hash);
     assert!(layout.object_path_unchecked(actual_hash).exists());
-    assert!(!layout.object_record_path(declared_hash).exists());
-    assert!(!layout.object_record_path(actual_hash).exists());
     assert!(
         load_build_object_hash(&layout, BuildKey::from_object_hash(declared_hash))
             .unwrap()
@@ -416,10 +351,8 @@ fn object_ref_update_rejects_non_canonical_current_target() {
         &layout,
         build_key_for("CasTest", json!({ "kind": "next" }), &[]),
         reuse_key_for("CasTest", json!({ "kind": "next" }), &[]),
-        vec![],
         &next_stage,
         "script",
-        TEST_RUN_ID,
     )
     .unwrap_err();
 
@@ -448,7 +381,6 @@ fn same_object_different_payload_produces_different_build_key() {
             &[],
         ),
         &first_stage,
-        vec![],
     );
 
     let second_stage = temp.path().join("second.txt");
@@ -467,7 +399,6 @@ fn same_object_different_payload_produces_different_build_key() {
             &[],
         ),
         &second_stage,
-        vec![],
     );
 
     assert_eq!(first.object_hash, second.object_hash);
@@ -487,7 +418,6 @@ fn build_key_changes_when_kind_changes() {
         build_key_for("CasTest", json!({ "kind": "sandbox-script" }), &[]),
         reuse_key_for("CasTest", json!({ "kind": "sandbox-script" }), &[]),
         &first_stage,
-        vec![],
     );
 
     let second_stage = temp.path().join("second.txt");
@@ -498,7 +428,6 @@ fn build_key_changes_when_kind_changes() {
         build_key_for("CasTest", json!({ "kind": "source-tree" }), &[]),
         reuse_key_for("CasTest", json!({ "kind": "source-tree" }), &[]),
         &second_stage,
-        vec![],
     );
 
     assert_eq!(first.object_hash, second.object_hash);
@@ -518,7 +447,6 @@ fn build_key_changes_when_builder_tag_changes() {
         build_key_for("CasTest", json!({ "kind": "sandbox-script" }), &[]),
         reuse_key_for("CasTest", json!({ "kind": "sandbox-script" }), &[]),
         &first_stage,
-        vec![],
     );
 
     let second_stage = temp.path().join("second.txt");
@@ -529,7 +457,6 @@ fn build_key_changes_when_builder_tag_changes() {
         build_key_for("Sandbox", json!({ "kind": "sandbox-script" }), &[]),
         reuse_key_for("Sandbox", json!({ "kind": "sandbox-script" }), &[]),
         &second_stage,
-        vec![],
     );
 
     assert_eq!(first.object_hash, second.object_hash);
@@ -557,7 +484,6 @@ fn import_build_rotates_existing_object_refs_into_generations() {
             &[],
         ),
         &first_stage,
-        vec![],
     );
 
     let second_stage = temp.path().join("second.txt");
@@ -576,7 +502,6 @@ fn import_build_rotates_existing_object_refs_into_generations() {
             &[],
         ),
         &second_stage,
-        vec![],
     );
 
     assert_ne!(first.object_hash, second.object_hash);
@@ -614,25 +539,12 @@ fn import_build_same_object_ref_target_does_not_create_generation_refs() {
         json!({ "kind": "sandbox-script", "source": "hello" }),
         &[],
     );
-    let first = materialize_named_test_build(
-        &layout,
-        "shared",
-        build_key,
-        reuse_key,
-        &first_stage,
-        vec![],
-    );
+    let first = materialize_named_test_build(&layout, "shared", build_key, reuse_key, &first_stage);
 
     let second_stage = temp.path().join("second.txt");
     fs::write(&second_stage, b"hello").unwrap();
-    let second = materialize_named_test_build(
-        &layout,
-        "shared",
-        build_key,
-        reuse_key,
-        &second_stage,
-        vec![],
-    );
+    let second =
+        materialize_named_test_build(&layout, "shared", build_key, reuse_key, &second_stage);
 
     assert_eq!(first.build_key, second.build_key);
     assert_eq!(first.object_hash, second.object_hash);
@@ -660,7 +572,6 @@ fn import_build_generation_suffix_collisions_get_numeric_suffixes() {
             &[],
         ),
         &first_stage,
-        vec![],
     );
 
     let second_stage = temp.path().join("second.txt");
@@ -679,7 +590,6 @@ fn import_build_generation_suffix_collisions_get_numeric_suffixes() {
             &[],
         ),
         &second_stage,
-        vec![],
     );
 
     let third_stage = temp.path().join("third.txt");
@@ -698,7 +608,6 @@ fn import_build_generation_suffix_collisions_get_numeric_suffixes() {
             &[],
         ),
         &third_stage,
-        vec![],
     );
 
     let generations = object_ref_generations(&layout, "shared");
@@ -775,10 +684,8 @@ fn invalid_ref_name_is_rejected() {
             &layout,
             build_key_for("CasTest", json!({ "kind": "sandbox-script" }), &[]),
             reuse_key_for("CasTest", json!({ "kind": "sandbox-script" }), &[]),
-            vec![],
             &stage,
             invalid_name,
-            TEST_RUN_ID,
         )
         .unwrap_err();
 
@@ -801,7 +708,6 @@ fn import_build_accepts_directory_objects() {
         build_key_for("Tree", json!({ "kind": "source-tree" }), &[]),
         reuse_key_for("Tree", json!({ "kind": "source-tree" }), &[]),
         &stage_dir,
-        vec![],
     );
 
     let object_path = layout.object_path_unchecked(published.object_hash);
@@ -826,7 +732,6 @@ fn import_build_points_fs_tree_object_ref_at_object_root() {
         build_key_for("Tree", json!({ "kind": "fs-tree" }), &[]),
         reuse_key_for("Tree", json!({ "kind": "fs-tree" }), &[]),
         &stage_dir,
-        vec![],
     );
 
     assert_eq!(
@@ -900,7 +805,6 @@ fn existing_object_reuse_removes_staged_path() {
         build_key_for("CasTest", json!({ "kind": "sandbox-script" }), &[]),
         reuse_key_for("CasTest", json!({ "kind": "sandbox-script" }), &[]),
         &first_stage,
-        vec![],
     );
 
     let second_stage = temp.path().join("second.txt");
@@ -912,7 +816,6 @@ fn existing_object_reuse_removes_staged_path() {
         build_key_for("CasTest", json!({ "kind": "sandbox-script" }), &[]),
         reuse_key_for("CasTest", json!({ "kind": "sandbox-script" }), &[]),
         &second_stage,
-        vec![],
     );
 
     assert!(!second_stage_path.exists());
@@ -937,7 +840,6 @@ fn build_key_changes_when_input_order_changes() {
         ),
         reuse_key_for("Sandbox", json!({ "kind": "sandbox-output" }), &[]),
         &first_stage,
-        vec![],
     );
 
     let second_stage = temp.path().join("second.txt");
@@ -952,7 +854,6 @@ fn build_key_changes_when_input_order_changes() {
         ),
         reuse_key_for("Sandbox", json!({ "kind": "sandbox-output" }), &[]),
         &second_stage,
-        vec![],
     );
 
     assert_eq!(first.object_hash, second.object_hash);
@@ -966,15 +867,28 @@ fn store_create_creates_full_layout() {
     let layout = Store::create(temp.path()).unwrap();
 
     assert_eq!(layout.root(), temp.path());
-    assert!(layout.objects_dir().is_dir());
-    assert!(layout.builds_dir().is_dir());
-    assert!(layout.object_refs_dir().is_dir());
-    assert!(fs_files_dir(&layout).is_dir());
-    assert!(fs_trees_dir(&layout).is_dir());
-    assert!(fs_tree_refs_dir(&layout).is_dir());
-    // Where a build writes its logs and scratch belongs to a run, not here.
-    assert!(!temp.path().join("logs").exists());
-    assert!(!temp.path().join("tmp").exists());
+    let entries: BTreeSet<_> = fs::read_dir(temp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            "builds",
+            "fs-files",
+            "fs-tree-refs",
+            "fs-trees",
+            "object-refs",
+            "objects",
+            "reuses"
+        ]
+        .map(str::to_owned)
+        .into()
+    );
+    ReadOnlyStore::open(temp.path()).unwrap();
+    fs::create_dir(temp.path().join("extra")).unwrap();
+    ReadOnlyStore::open(temp.path()).unwrap();
+    Store::create(temp.path()).unwrap();
 }
 
 #[test]
@@ -1073,20 +987,18 @@ fn mapping_lookup_does_not_require_complete_fs_tree_content() {
     manifest.write_canonical(&staged).unwrap();
     let build_key = parse_build_key(&"8".repeat(64));
     let reuse_key = ReuseKey::from_str(&"9".repeat(64)).unwrap();
-    let object_hash = import_build(
-        &layout,
-        build_key,
-        reuse_key,
-        Vec::new(),
-        &staged,
-        "fs-tree-object",
-        TEST_RUN_ID,
-    )
-    .unwrap();
+    let object_hash =
+        import_build(&layout, build_key, reuse_key, &staged, "fs-tree-object").unwrap();
 
     assert!(layout.object_is_complete(object_hash).unwrap());
     fs::remove_file(layout.fs_file_path_unchecked(file_hash)).unwrap();
     assert!(!layout.object_is_complete(object_hash).unwrap());
+    let new_build_key = BuildKey::from_object_hash(object_hash);
+    assert!(publish_existing_build_mapping(&layout, new_build_key, object_hash).is_err());
+    assert_eq!(
+        load_build_object_hash(&layout, new_build_key).unwrap(),
+        None
+    );
     assert_eq!(
         load_build_object_hash(&layout, build_key).unwrap(),
         Some(object_hash)
@@ -1227,7 +1139,6 @@ fn executable_bit_changes_object_hash_for_distinct_invocations() {
             &[],
         ),
         &first_stage,
-        vec![],
     );
 
     let exec_stage = temp.path().join("exec.txt");
@@ -1247,7 +1158,6 @@ fn executable_bit_changes_object_hash_for_distinct_invocations() {
             &[],
         ),
         &exec_stage,
-        vec![],
     );
 
     assert_ne!(first.object_hash, second.object_hash);
@@ -1272,10 +1182,8 @@ fn materialize_text_object(
         layout,
         build_key,
         reuse_key_for("CasTest", payload, &[]),
-        vec![],
         &stage,
         object_ref_name,
-        TEST_RUN_ID,
     )
     .unwrap();
     TestBuild {
@@ -1290,18 +1198,9 @@ fn materialize_named_test_build(
     build_key: BuildKey,
     reuse_key: ReuseKey,
     staged_path: &Path,
-    inputs: Vec<ObjectHash>,
 ) -> TestBuild {
-    let object_hash = import_build(
-        layout,
-        build_key,
-        reuse_key,
-        inputs,
-        staged_path,
-        object_ref_name,
-        TEST_RUN_ID,
-    )
-    .unwrap();
+    let object_hash =
+        import_build(layout, build_key, reuse_key, staged_path, object_ref_name).unwrap();
     TestBuild {
         object_hash,
         build_key,

@@ -201,7 +201,7 @@ The publisher includes:
 - every valid reuse mapping under `reuses/`.
 
 It excludes materialized `fs-trees/`, logs, object references, filesystem-tree
-references, object records, temporary files, and other derived or
+references, temporary files, and other derived or
 user-convenience state. An fs-tree manifest is included because it is an
 ordinary object under `objects/`; its separately materialized tree is not.
 

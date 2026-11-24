@@ -104,13 +104,8 @@ pub async fn realize(
         local_io.clone(),
     );
     let secondary = Arc::new(
-        SecondaryResolver::new(
-            store.clone(),
-            run.run_id(),
-            mapping_providers,
-            content_providers,
-        )
-        .map_err(map_store_error)?,
+        SecondaryResolver::new(store.clone(), mapping_providers, content_providers)
+            .map_err(map_store_error)?,
     );
     let queue_capacity = jobs.saturating_mul(2).max(1);
     let executor = BuildExecutor::new(jobs, queue_capacity)
@@ -856,8 +851,7 @@ mod tests {
             RuntimeProvider::host(),
             local_io.clone(),
         );
-        let resolver =
-            SecondaryResolver::new(working.clone(), "content-only-run", indexes, sources).unwrap();
+        let resolver = SecondaryResolver::new(working.clone(), indexes, sources).unwrap();
         assert!(!resolver.has_mapping_providers());
         assert!(resolver.has_content_sources());
         let report = resolver
@@ -881,8 +875,7 @@ mod tests {
             RuntimeProvider::host(),
             local_io,
         );
-        let resolver =
-            SecondaryResolver::new(working, "mappings-only-run", indexes, sources).unwrap();
+        let resolver = SecondaryResolver::new(working, indexes, sources).unwrap();
         assert!(resolver.has_mapping_providers());
         assert!(!resolver.has_content_sources());
         let error = resolver.resolve_builds(&[build_key]).await.unwrap_err();

@@ -24,7 +24,7 @@ use bobr_core::{
 };
 use bobr_store::{
     Store, StoreError, load_build_object_hash, load_reuse_object_hash, publish_existing_build,
-    record_existing_source_object,
+    publish_existing_source,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -544,14 +544,13 @@ impl DynamicRealizer {
             PlannedNode::Source(source) => {
                 let store = self.store.clone();
                 let name = source.name().to_string();
-                let run_id = self.run.run_id().to_string();
-                tokio::task::spawn_blocking(move || {
-                    record_existing_source_object(&store, hash, &name, &run_id)
-                })
-                .await
-                .map_err(|error| {
-                    DynamicRealizeError::new(format!("source publication task panicked: {error}"))
-                })??;
+                tokio::task::spawn_blocking(move || publish_existing_source(&store, hash, &name))
+                    .await
+                    .map_err(|error| {
+                        DynamicRealizeError::new(format!(
+                            "source publication task panicked: {error}"
+                        ))
+                    })??;
                 self.log_source_cache_hit(source, hash, "already_present");
             }
             PlannedNode::Builder(builder) => {
@@ -615,9 +614,8 @@ impl DynamicRealizer {
         let store = self.store.clone();
         let build_key = builder.build_key();
         let name = builder.name().to_string();
-        let run_id = self.run.run_id().to_string();
         tokio::task::spawn_blocking(move || {
-            publish_existing_build(&store, build_key, &reuse_keys, hash, &name, &run_id)
+            publish_existing_build(&store, build_key, &reuse_keys, hash, &name)
         })
         .await
         .map_err(|error| {
@@ -1612,10 +1610,8 @@ mod tests {
             store,
             build_key,
             reuse_key,
-            Vec::new(),
             staged,
             &format!("test-{build_key}"),
-            "secondary-run",
         )
         .unwrap()
     }
@@ -1693,16 +1689,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         manifest.write_canonical(staged).unwrap();
-        let object_hash = import_build(
-            store,
-            build_key,
-            reuse_key,
-            Vec::new(),
-            staged,
-            name,
-            "secondary-run",
-        )
-        .unwrap();
+        let object_hash = import_build(store, build_key, reuse_key, staged, name).unwrap();
         (object_hash, hashes)
     }
 
@@ -1714,19 +1701,12 @@ mod tests {
     ) -> ObjectHash {
         fs::write(staged, bytes).unwrap();
         let hash = fsobj_hash::hash_file_bytes(false, bytes);
-        let outcome = import_source_object(store, hash, staged, name, "secondary-run").unwrap();
+        let outcome = import_source_object(store, hash, staged, name).unwrap();
         assert!(matches!(
             outcome,
             bobr_store::SourceImportOutcome::Matched(_)
         ));
         hash
-    }
-
-    fn object_record_path(store: &Store, hash: ObjectHash) -> std::path::PathBuf {
-        store
-            .root()
-            .join("object-records")
-            .join(format!("{}.json", hash.to_hex()))
     }
 
     fn object_ref_path(store: &Store, name: &str) -> std::path::PathBuf {
@@ -1778,15 +1758,8 @@ mod tests {
         max_local_jobs: u32,
         local_io: LocalIoScheduler,
     ) -> (Arc<DynamicRealizer>, crate::build_executor::BuildExecutor) {
-        let secondary = Arc::new(
-            SecondaryResolver::new(
-                environment.store.clone(),
-                environment.run.run_id(),
-                indexes,
-                sources,
-            )
-            .unwrap(),
-        );
+        let secondary =
+            Arc::new(SecondaryResolver::new(environment.store.clone(), indexes, sources).unwrap());
         let executor = crate::build_executor::BuildExecutor::new(2, 8).unwrap();
         let realizer = Arc::new(
             DynamicRealizer::new(
@@ -1879,7 +1852,6 @@ mod tests {
             load_build_object_hash(&environment.store, graph.goals()[0]).unwrap(),
             Some(content_hash)
         );
-        assert!(object_record_path(&environment.store, content_hash).is_file());
         assert!(object_ref_path(&environment.store, "root").is_symlink());
         let source_file = fs_file_path(&content_store, content_files[0]);
         let working_file = fs_file_path(&environment.store, content_files[0]);
@@ -2123,7 +2095,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn incomplete_copy_candidate_publishes_no_mapping_record_or_ref() {
+    async fn incomplete_copy_candidate_publishes_no_mapping_or_ref() {
         let environment = environment("copy-incomplete-publication");
         let index_root = environment._temp.path().join("incomplete-index");
         let content_root = environment._temp.path().join("incomplete-content");
@@ -2182,7 +2154,6 @@ mod tests {
             load_build_object_hash(&environment.store, source_key).unwrap(),
             None
         );
-        assert!(!object_record_path(&environment.store, object_hash).exists());
         assert!(!object_ref_path(&environment.store, "source").exists());
         executor.shutdown().await.unwrap();
     }
