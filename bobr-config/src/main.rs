@@ -1,3 +1,5 @@
+//! Terminal configuration editor and file generator for Nickel projects.
+
 mod config;
 mod ui;
 

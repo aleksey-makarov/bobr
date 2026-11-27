@@ -14,7 +14,7 @@ Both commands resolve relative arguments from the launch directory.
 `--work-dir` sets the default for `meta.work_dir`. The launch directory
 supplies this default when the flag is omitted.
 
-Run the included example from the repository root with either command.
+Run the included example from the `bobr-config/` directory with either command.
 Delete the generated `examples/etc/` directory before each generation to
 clear files from disabled modules.
 

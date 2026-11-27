@@ -361,7 +361,7 @@ fn quit(siv: &mut Cursive) {
     }
 }
 
-pub fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
     let definitions = config.load()?;
     let options = evaluate(&config, &definitions)?;
     let mut siv = cursive::default();

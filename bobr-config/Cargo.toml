@@ -1,12 +1,18 @@
 [package]
 name = "bobr-config"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
+description = "Terminal configuration editor and file generator for Nickel projects."
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
-clap = { version = "4", features = ["derive"] }
-cursive = { version = "0.21", default-features = false, features = ["crossterm-backend"] }
-nickel-lang = "2.2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tempfile = "3"
+clap = { workspace = true, features = ["derive"] }
+cursive = { workspace = true, features = ["crossterm-backend"] }
+nickel-lang.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -8,7 +8,7 @@ use std::{env, fs, io};
 
 const RUNTIME: &str = include_str!("../runtime.ncl");
 
-pub struct Config {
+pub(crate) struct Config {
     entry: PathBuf,
     values: PathBuf,
     work_dir: PathBuf,
@@ -21,7 +21,7 @@ struct Output {
 }
 
 impl Config {
-    pub fn new(entry: &Path, work_dir: Option<&Path>) -> Result<Self, String> {
+    pub(crate) fn new(entry: &Path, work_dir: Option<&Path>) -> Result<Self, String> {
         let launch_dir = env::current_dir().map_err(|error| error.to_string())?;
         let entry = launch_dir.join(entry);
         let work_dir = match work_dir {
@@ -49,7 +49,7 @@ impl Config {
         ))
     }
 
-    pub fn load(&self) -> Result<Value, String> {
+    pub(crate) fn load(&self) -> Result<Value, String> {
         match fs::metadata(&self.values) {
             Ok(_) => {
                 let expression = format!("(import {} as 'Toml)", nickel_path(&self.values)?);
@@ -60,11 +60,11 @@ impl Config {
         }
     }
 
-    pub fn evaluate(&self, definitions: &Value) -> Result<String, String> {
+    pub(crate) fn evaluate(&self, definitions: &Value) -> Result<String, String> {
         evaluate_json(&self.invocation(definitions, "result.options")?)
     }
 
-    pub fn save_and_generate(
+    pub(crate) fn save_and_generate(
         &self,
         definitions: &Value,
         profile_changed: bool,

@@ -28,6 +28,16 @@ allow = [
   "CDLA-Permissive-2.0",
 ]
 
-# The only copyleft in the tree is `colored` (MPL-2.0), pulled in solely as a
-# dev/test dependency (via mockito). It is not part of any shipped artifact and
-# is outside the checked graph, so no MPL-2.0 allowance is needed here.
+# `colored` (MPL-2.0) is a dev dependency from mockito. The checked graph
+# excludes that dev dependency.
+
+# Dependencies of the Nickel interpreter embedded in bobr-config.
+exceptions = [
+  { crate = "bitmaps", allow = ["MPL-2.0"] },
+  { crate = "imbl-sized-chunks", allow = ["MPL-2.0"] },
+  { crate = "malachite", allow = ["LGPL-3.0-only"] },
+  { crate = "malachite-base", allow = ["LGPL-3.0-only"] },
+  { crate = "malachite-float", allow = ["LGPL-3.0-only"] },
+  { crate = "malachite-nz", allow = ["LGPL-3.0-only"] },
+  { crate = "malachite-q", allow = ["LGPL-3.0-only"] },
+]

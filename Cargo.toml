@@ -3,6 +3,7 @@ members = [
   "bobr",
   "bobr-builder",
   "bobr-bundle-launcher",
+  "bobr-config",
   "bobr-core",
   "bobr-repo",
   "bobr-source",
@@ -43,7 +44,9 @@ aws-smithy-http-client = { version = "1", default-features = false, features = [
 aws-smithy-runtime-api = "1"
 aws-smithy-types = "1"
 bzip2 = "0.5"
+clap = "4"
 coset = "0.3.8"
+cursive = { version = "0.21", default-features = false }
 ed25519-dalek = { version = "2.1", features = ["pem", "pkcs8"] }
 flate2 = "1.0"
 futures-util = "0.3"
@@ -52,6 +55,7 @@ goblin = "0.10.7"
 indicatif = "0.18.4"
 libc = "0.2"
 mockito = "1.6"
+nickel-lang = "2.2"
 nix = { version = "0.29", features = ["dir", "fs", "hostname", "mount", "process", "sched", "user"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 rustls = { version = "0.23", default-features = false }
