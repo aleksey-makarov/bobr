@@ -1,4 +1,6 @@
-{
+let { Module, .. } = import "../core.ncl" in
+let system = import "system.ncl" in
+(system & {
   Schema.weston = {
     enable | Bool | doc "Include the Weston compositor and generate its configuration." | default = false,
     cursor_size | std.number.Nat | doc "Size of the Weston cursor, in pixels." | default = 16,
@@ -16,4 +18,4 @@
       else
         {},
   },
-}
+}) | Module

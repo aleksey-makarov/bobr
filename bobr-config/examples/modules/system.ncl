@@ -1,3 +1,4 @@
+let { Module, .. } = import "../core.ncl" in
 {
   Schema.system = {
     hostname | String | doc "Hostname of the guest system." | default = "bobr",
@@ -21,4 +22,4 @@
       }
       & config.system.files,
   },
-}
+} | Module

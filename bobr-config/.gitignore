@@ -1,4 +1,4 @@
 examples/machine.json
-examples/hostname.txt
+examples/machine.values.toml
 /examples/etc/
 /target/

@@ -1,3 +1,4 @@
+let { Module, .. } = import "../core.ncl" in
 {
   Schema.qemu = {
     vcpus | std.number.Nat | doc "Number of virtual CPUs allocated to the QEMU guest." | default = 2,
@@ -25,4 +26,4 @@
     },
     kernel_args_contributions.profile = { order = 300, values = config.system.kernel_args },
   },
-}
+} | Module

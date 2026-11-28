@@ -1,4 +1,7 @@
-{
+let { Module, .. } = import "../core.ncl" in
+let system = import "system.ncl" in
+let qemu = import "qemu.ncl" in
+(system & qemu & {
   Schema.diagnostics = {
     enable | Bool | doc "Include troubleshooting tools in the guest." | default = false,
     verbose_boot | Bool | doc "Show systemd service status and enable debug logging during boot." | default = false,
@@ -16,4 +19,4 @@
           [],
     },
   },
-}
+}) | Module

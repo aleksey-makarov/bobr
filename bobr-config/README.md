@@ -55,9 +55,13 @@ Output = { path, format, content }
 
 ## Module library
 
-[`examples/machine.ncl`](examples/machine.ncl) merges records containing
-`Schema` and `config` with Nickel's `&`, including the profile as a config
-fragment. The `Module` contract applies the merged schema to the merged config.
+Each module merges its dependencies with its own `Schema` and `config`
+using Nickel's `&` and applies the `Module` contract. The entry file
+[`examples/machine.ncl`](examples/machine.ncl) merges the selected modules,
+the `meta` schema, and the profile, then applies the contract to the result.
+
+Run `nickel eval --field config examples/modules/openssh.ncl` to check the
+module and its dependencies with their defaults, including hidden fields.
 
 For each collection `x`, the editable field `x` holds the explicit values.
 The hidden `x_contributions` record combines them with module contributions.

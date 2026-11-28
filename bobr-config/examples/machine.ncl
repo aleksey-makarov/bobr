@@ -1,17 +1,13 @@
-let Module = import "core.ncl" in
+let { Module, meta } = import "core.ncl" in
 let machine =
-  (import "modules/system.ncl")
-  & (import "modules/qemu.ncl")
-  & (import "modules/networking.ncl")
-  & (import "modules/firewall.ncl")
-  & (import "modules/openssh.ncl")
+  (import "modules/openssh.ncl")
   & (import "modules/weston.ncl")
   & (import "modules/timesyncd.ncl")
   & (import "modules/diagnostics.ncl")
 in
 {
   evaluate = fun definitions =>
-    let result | Module = machine & { config = definitions } in
+    let result | Module = machine & meta & { config = definitions } in
     let work_dir = result.config.meta.work_dir in
     let files =
       result.config.system.files_contributions

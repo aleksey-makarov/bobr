@@ -1,5 +1,8 @@
+let { Module, .. } = import "../core.ncl" in
+let system = import "system.ncl" in
+let firewall = import "firewall.ncl" in
 let Port = import "port-type.ncl" in
-{
+(system & firewall & {
   Schema.openssh = {
     enable | Bool | doc "Enable the OpenSSH server in the guest." | default = false,
     open_firewall | Bool | doc "Allow incoming connections to the OpenSSH server through the firewall." | default = true,
@@ -27,4 +30,4 @@ let Port = import "port-type.ncl" in
 
   config.firewall.tcp_ports_contributions.openssh =
     if config.openssh.enable && config.openssh.open_firewall then config.openssh.ports else [],
-}
+}) | Module

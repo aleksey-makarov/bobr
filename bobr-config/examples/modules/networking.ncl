@@ -1,4 +1,7 @@
-{
+let { Module, .. } = import "../core.ncl" in
+let system = import "system.ncl" in
+let firewall = import "firewall.ncl" in
+(system & firewall & {
   Schema.networking = {
     enable | Bool | doc "Enable systemd-networkd and systemd-resolved in the guest." | default = true,
     interface | String | doc "Name of the guest interface managed by systemd-networkd." | default = "eth0",
@@ -36,4 +39,4 @@
       }
     else
       {},
-}
+}) | Module

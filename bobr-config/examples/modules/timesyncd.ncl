@@ -1,4 +1,6 @@
-{
+let { Module, .. } = import "../core.ncl" in
+let networking = import "networking.ncl" in
+(networking & {
   Schema.timesyncd = {
     enable | Bool | doc "Enable systemd-timesyncd. Defaults to the networking setting.",
     servers | Array String | doc "NTP servers used by systemd-timesyncd." | default = ["pool.ntp.org"],
@@ -16,4 +18,4 @@
       else
         {},
   },
-}
+}) | Module

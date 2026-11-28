@@ -1,3 +1,4 @@
+let { Module, .. } = import "../core.ncl" in
 let Port = import "port-type.ncl" in
 {
   Schema.firewall = {
@@ -11,4 +12,4 @@ let Port = import "port-type.ncl" in
     tcp_ports_contributions.profile = config.firewall.tcp_ports,
     udp_ports_contributions.profile = config.firewall.udp_ports,
   },
-}
+} | Module
