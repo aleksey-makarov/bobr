@@ -24,29 +24,28 @@ clear files from disabled modules.
 ```
 
 Both commands write `examples/machine.json` and the guest files from
-`system.files` under `examples/etc/`.
+`system.files_contributions` under `examples/etc/`.
 
 ## Nickel interface
 
 The entry file exports `evaluate`.
 
 ```text
-evaluate : Definitions -> { options: OptionTree, outputs: Array Output }
+evaluate : Definitions -> { config: Record, outputs: Array Output }
 
-Option = { description, type, value, default? }
 Output = { path, format, content }
 ```
 
-- The editor builds `Definitions` from the saved edits, filling missing
+- Both commands build `Definitions` from the saved edits, filling missing
   `meta.work_dir` and `meta.entry_path` with the absolute working directory
   and entry file path.
-- `options` is a tree of editable options with their resolved values,
-  including `meta.work_dir` and `meta.entry_path`. Each `type` has a `kind`
-  of `bool`, `nat`, `string`, `list`, or `attrs`. Lists and maps also have
-  an `element` type.
-- When an explicit user definition is absent, the editor starts with `default`
-  if provided, or `value` otherwise. A merged list can use `default = []`
-  while `value` contains the result of merging all contributions.
+- The editor reads fields and `| doc "…"` descriptions from `config`.
+  It skips fields and branches marked `| not_exported` or with a merge
+  priority above the profile's priority of zero, including `| force`.
+  Use `| default` for values that a profile can override.
+- The editor shows the saved value or the value from `config`. It edits
+  booleans, numbers, strings, arrays, and dictionaries with a Nickel
+  dictionary contract. Editable values must round-trip through TOML.
 - `outputs` describes the files to generate. The project supplies an
   absolute `path` for each file. The generator creates missing parent
   directories and evaluates `content` at generation time. Format `text`
@@ -56,11 +55,12 @@ Output = { path, format, content }
 
 ## Module library
 
-[`examples/machine.ncl`](examples/machine.ncl) uses `core.evalModules` and
-exposes its entire option tree.
-It supplies the profile definitions as the last module. Modules declare
-options with `lib.mkOption`. Its optional `merge` function receives the
-values of active definitions at the winning priority, in module order.
-Without `merge`, definitions are combined with Nickel's `&` operator.
-`mkOption.default` supplies the result when there are no active definitions.
-The library checks the resulting value against the option's contract.
+[`examples/machine.ncl`](examples/machine.ncl) merges records containing
+`Schema` and `config` with Nickel's `&`, including the profile as a config
+fragment. The `Module` contract applies the merged schema to the merged config.
+
+For each collection `x`, the editable field `x` holds the explicit values.
+The hidden `x_contributions` record combines them with module contributions.
+List contributions are keyed by contributor. Kernel argument contributions
+carry an explicit `order`. The `system.files_contributions` record is keyed
+by guest path and supplies the generated text files.

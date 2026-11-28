@@ -1,33 +1,19 @@
-fun { config, lib } =>
-  let weston = config.weston in
-  {
-    options.weston = {
-      enable =
-        lib.mkOption {
-          type = lib.types.bool,
-          default = false,
-          description = "Include the Weston compositor and generate its configuration.",
-        },
-      cursor_size =
-        lib.mkOption {
-          type = lib.types.nat,
-          default = 16,
-          description = "Size of the Weston cursor, in pixels.",
-        },
-      cursor_theme =
-        lib.mkOption {
-          type = lib.types.string,
-          default = "Bibata-Modern-Classic",
-          description = "Name of the cursor theme used by Weston.",
-        },
-    },
-    definitions.system = {
-      packages = lib.mkIf weston.enable ["weston"],
-      files =
-        lib.mkIf
-          weston.enable
-          {
-            "etc/xdg/weston/weston.ini" = "[shell]\ncursor-theme=%{weston.cursor_theme}\ncursor-size=%{std.to_string weston.cursor_size}\n",
-          },
-    },
-  }
+{
+  Schema.weston = {
+    enable | Bool | doc "Include the Weston compositor and generate its configuration." | default = false,
+    cursor_size | std.number.Nat | doc "Size of the Weston cursor, in pixels." | default = 16,
+    cursor_theme | String | doc "Name of the cursor theme used by Weston." | default = "Bibata-Modern-Classic",
+  },
+
+  config.system = {
+    packages_contributions.weston = if config.weston.enable then ["weston"] else [],
+    files_contributions =
+      let weston = config.weston in
+      if weston.enable then
+        {
+          "etc/xdg/weston/weston.ini" = "[shell]\ncursor-theme=%{weston.cursor_theme}\ncursor-size=%{std.to_string weston.cursor_size}\n",
+        }
+      else
+        {},
+  },
+}

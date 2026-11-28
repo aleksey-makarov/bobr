@@ -1,42 +1,30 @@
-fun { config, lib } =>
-  let ssh = config.openssh in
-  let Port = (import "port-type.ncl") lib.types in
-  {
-    options.openssh = {
-      enable =
-        lib.mkOption {
-          type = lib.types.bool,
-          default = false,
-          description = "Enable the OpenSSH server in the guest.",
-        },
-      open_firewall =
-        lib.mkOption {
-          type = lib.types.bool,
-          default = true,
-          description = "Allow incoming connections to the OpenSSH server through the firewall.",
-        },
-      ports =
-        lib.mkOption {
-          type = lib.types.listOf Port,
-          default = [22],
-          description = "TCP ports on which the OpenSSH server listens.",
-        },
-    },
-    definitions = {
-      system.packages = lib.mkIf ssh.enable ["openssh"],
-      system.enabled_units = lib.mkIf ssh.enable ["sshd.service"],
-      firewall.tcp_ports = lib.mkIf (ssh.enable && ssh.open_firewall) ssh.ports,
-      system.files =
-        lib.mkIf
-          ssh.enable
-          {
-            "etc/ssh/sshd_config" =
-              let port_lines =
-                ssh.ports
-                |> std.array.map (fun port => "Port %{std.to_string port}\n")
-                |> std.string.join ""
-              in
-              port_lines ++ "PasswordAuthentication no\nPermitRootLogin no\n",
-          },
-    },
-  }
+let Port = import "port-type.ncl" in
+{
+  Schema.openssh = {
+    enable | Bool | doc "Enable the OpenSSH server in the guest." | default = false,
+    open_firewall | Bool | doc "Allow incoming connections to the OpenSSH server through the firewall." | default = true,
+    ports | Array Port | doc "TCP ports on which the OpenSSH server listens." | default = [22],
+  },
+
+  config.system = {
+    packages_contributions.openssh = if config.openssh.enable then ["openssh"] else [],
+    enabled_units_contributions.openssh = if config.openssh.enable then ["sshd.service"] else [],
+    files_contributions =
+      let ssh = config.openssh in
+      if ssh.enable then
+        {
+          "etc/ssh/sshd_config" =
+            let port_lines =
+              ssh.ports
+              |> std.array.map (fun port => "Port %{std.to_string port}\n")
+              |> std.string.join ""
+            in
+            port_lines ++ "PasswordAuthentication no\nPermitRootLogin no\n",
+        }
+      else
+        {},
+  },
+
+  config.firewall.tcp_ports_contributions.openssh =
+    if config.openssh.enable && config.openssh.open_firewall then config.openssh.ports else [],
+}

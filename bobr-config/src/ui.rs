@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::config::{Config, Node, OptionSpec, Options};
 use cursive::align::HAlign;
 use cursive::event::Key;
 use cursive::theme::{BorderStyle, Color, ColorStyle, Effect, PaletteColor};
@@ -13,44 +13,9 @@ use cursive::views::{
     PaddedView, SelectView, TextView,
 };
 use cursive::{Cursive, View};
-use serde::Deserialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-
-type Options = BTreeMap<String, Node>;
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Node {
-    Option(OptionSpec),
-    Section(BTreeMap<String, Node>),
-}
-
-#[derive(Clone, Deserialize)]
-struct OptionSpec {
-    description: String,
-    value: Value,
-    default: Option<Value>,
-    #[serde(rename = "type")]
-    value_type: OptionType,
-}
-
-#[derive(Clone, Deserialize)]
-struct OptionType {
-    kind: Kind,
-}
-
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum Kind {
-    Bool,
-    Nat,
-    String,
-    List,
-    Attrs,
-}
 
 #[derive(Clone)]
 struct Row {
@@ -64,10 +29,6 @@ struct Session {
     definitions: Value,
     options: Options,
     written: Vec<PathBuf>,
-}
-
-fn evaluate(config: &Config, definitions: &Value) -> Result<Options, String> {
-    serde_json::from_str(&config.evaluate(definitions)?).map_err(|error| error.to_string())
 }
 
 fn lookup<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
@@ -150,16 +111,13 @@ fn selected(siv: &mut Cursive) -> Option<Arc<Row>> {
 }
 
 fn input_value<'a>(state: &'a Session, path: &[String], option: &'a OptionSpec) -> &'a Value {
-    lookup(&state.definitions, path)
-        .or(option.default.as_ref())
-        .unwrap_or(&option.value)
+    lookup(&state.definitions, path).unwrap_or(&option.value)
 }
 
-fn edit_text(value: &Value, kind: Kind) -> String {
-    if kind == Kind::String {
-        value.as_str().unwrap_or_default().to_owned()
-    } else {
-        value.to_string()
+fn edit_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        _ => value.to_string(),
     }
 }
 
@@ -169,19 +127,14 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
         if let Some(spec) = &row.option {
             let state = siv.user_data::<Session>().unwrap();
             let value = input_value(state, &row.path, spec);
-            let effective = &spec.value;
             let origin = if lookup(&state.definitions, &row.path).is_some() {
                 "User value"
-            } else if spec.default.is_some() {
-                "No user value"
             } else {
                 "Default"
             };
-            details
-                .add_child(TextView::new(format!("\nEffective: {effective}\n{origin}")).no_wrap());
-            let kind = spec.value_type.kind;
-            if kind == Kind::Bool {
-                let checkbox = Checkbox::new().with_checked(value.as_bool().unwrap_or(false));
+            details.add_child(TextView::new(format!("\n{origin}")).no_wrap());
+            if let Some(checked) = value.as_bool() {
+                let checkbox = Checkbox::new().with_checked(checked);
                 details.add_child(
                     checkbox
                         .on_change(|s, _| {
@@ -190,12 +143,12 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
                         .with_name("value"),
                 );
             } else {
-                if matches!(kind, Kind::List | Kind::Attrs) {
+                if value.is_array() || value.is_object() {
                     details.add_child(TextView::new("Enter JSON."));
                 }
                 details.add_child(
                     EditView::new()
-                        .content(edit_text(value, kind))
+                        .content(edit_text(value))
                         .on_submit(|s, _| {
                             apply(s);
                         })
@@ -204,7 +157,7 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
                 );
             }
             let mut actions = LinearLayout::horizontal();
-            if kind != Kind::Bool {
+            if !value.is_boolean() {
                 actions.add_child(Button::new_raw("[Apply]", |s| {
                     apply(s);
                 }));
@@ -267,7 +220,7 @@ fn change(siv: &mut Cursive, path: &[String], value: Option<Value>) -> bool {
         remove(&mut candidate, path);
     }
     if candidate != state.definitions {
-        match evaluate(&state.config, &candidate) {
+        match state.config.evaluate(&candidate) {
             Ok(options) => {
                 state.definitions = candidate;
                 state.options = options;
@@ -291,18 +244,17 @@ fn show_error(siv: &mut Cursive, error: String) {
 fn draft(siv: &mut Cursive) -> Option<(Vec<String>, Result<Value, serde_json::Error>)> {
     let row = selected(siv)?;
     let option = row.option.as_ref()?;
-    let kind = option.value_type.kind;
     let state = siv.user_data::<Session>().unwrap();
     let current = input_value(state, &row.path, option);
-    if kind == Kind::Bool {
-        let before = current.as_bool().unwrap_or(false);
+    if let Some(before) = current.as_bool() {
         let after = siv.call_on_name("value", |view: &mut Checkbox| view.is_checked())?;
         (before != after).then(|| (row.path.clone(), Ok(Value::Bool(after))))
     } else {
-        let before = edit_text(current, kind);
+        let is_string = current.is_string();
+        let before = edit_text(current);
         let after = siv.call_on_name("value", |view: &mut EditView| view.get_content())?;
         (before != *after).then(|| {
-            let value = if kind == Kind::String {
+            let value = if is_string {
                 Ok(Value::String(after.to_string()))
             } else {
                 serde_json::from_str(&after)
@@ -363,7 +315,7 @@ fn quit(siv: &mut Cursive) {
 
 pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
     let definitions = config.load()?;
-    let options = evaluate(&config, &definitions)?;
+    let options = config.evaluate(&definitions)?;
     let mut siv = cursive::default();
     siv.set_user_data(Session {
         config,

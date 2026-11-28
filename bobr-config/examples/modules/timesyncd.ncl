@@ -1,27 +1,19 @@
-fun { config, lib } =>
-  let cfg = config.timesyncd in
-  {
-    options.timesyncd = {
-      enable =
-        lib.mkOption {
-          type = lib.types.bool,
-          description = "Enable systemd-timesyncd. Defaults to the networking setting.",
-        },
-      servers =
-        lib.mkOption {
-          type = lib.types.listOf lib.types.string,
-          default = ["pool.ntp.org"],
-          description = "NTP servers used by systemd-timesyncd.",
-        },
-    },
-    definitions = {
-      timesyncd.enable = lib.mkDefault config.networking.enable,
-      system.enabled_units = lib.mkIf cfg.enable ["systemd-timesyncd.service"],
-      system.files =
-        lib.mkIf
-          cfg.enable
-          {
-            "etc/systemd/timesyncd.conf.d/10-servers.conf" = "[Time]\nNTP=%{std.string.join " " cfg.servers}\n",
-          },
-    },
-  }
+{
+  Schema.timesyncd = {
+    enable | Bool | doc "Enable systemd-timesyncd. Defaults to the networking setting.",
+    servers | Array String | doc "NTP servers used by systemd-timesyncd." | default = ["pool.ntp.org"],
+  },
+
+  config.timesyncd.enable | default = config.networking.enable,
+  config.system = {
+    enabled_units_contributions.timesyncd = if config.timesyncd.enable then ["systemd-timesyncd.service"] else [],
+    files_contributions =
+      if config.timesyncd.enable then
+        {
+          "etc/systemd/timesyncd.conf.d/10-servers.conf" =
+            "[Time]\nNTP=%{std.string.join " " config.timesyncd.servers}\n",
+        }
+      else
+        {},
+  },
+}

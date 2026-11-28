@@ -1,4 +1,4 @@
-fun types =>
-  types.refine
-    types.nat
-    (std.contract.from_predicate (fun value => value >= 1 && value <= 65535))
+std.contract.all_of [
+  std.number.Nat,
+  std.contract.from_predicate (fun value => value >= 1 && value <= 65535),
+]

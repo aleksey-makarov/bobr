@@ -1,12 +1,34 @@
-use nickel_lang::{Context, Error, ErrorFormat};
+use nickel_lang_core::cache::InputFormat;
+use nickel_lang_core::error::Error;
+use nickel_lang_core::error::report::{ColorOpt, report_as_str};
+use nickel_lang_core::eval::cache::CacheImpl;
+use nickel_lang_core::eval::value::NickelValue;
+use nickel_lang_core::program::{Program, ProgramBuilder};
+use nickel_lang_core::serialize::{self, ExportFormat};
+use nickel_lang_core::term::{BinaryOp, MergePriority, UnaryOp, make};
+use nickel_lang_core::typ::TypeF;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::{env, fs, io};
 
 const RUNTIME: &str = include_str!("../runtime.ncl");
+
+pub(crate) type Options = BTreeMap<String, Node>;
+
+pub(crate) enum Node {
+    Option(OptionSpec),
+    Section(Options),
+}
+
+#[derive(Clone)]
+pub(crate) struct OptionSpec {
+    pub(crate) description: String,
+    pub(crate) value: Value,
+}
 
 pub(crate) struct Config {
     entry: PathBuf,
@@ -35,33 +57,42 @@ impl Config {
         })
     }
 
-    fn invocation(&self, definitions: &Value, expression: &str) -> Result<String, String> {
+    fn invocation(
+        &self,
+        definitions: &Value,
+        expression: &str,
+    ) -> Result<Program<CacheImpl>, String> {
         let defaults = json!({
             "work_dir": path_string(&self.work_dir)?,
             "entry_path": path_string(&self.entry)?,
         });
-        Ok(format!(
-            "let runtime = ({RUNTIME}) in \
+        let source = format!(
+            "let runtime = ({RUNTIME}) in
              let result = (import {}).evaluate (runtime.with_defaults {} {}) in {expression}",
             nickel_path(&self.entry)?,
-            json_expression(&defaults),
-            json_expression(definitions),
-        ))
+            nickel_literal(&defaults),
+            nickel_literal(definitions),
+        );
+        build_program(ProgramBuilder::new().add_source_string(source, "<source>"))
     }
 
     pub(crate) fn load(&self) -> Result<Value, String> {
         match fs::metadata(&self.values) {
             Ok(_) => {
-                let expression = format!("(import {} as 'Toml)", nickel_path(&self.values)?);
-                parse_json(&evaluate_json(&expression)?)
+                let program = build_program(ProgramBuilder::new().add_path(&self.values))?;
+                parse_json(&export(program, ExportFormat::Json)?)
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(json!({})),
             Err(error) => Err(format!("{}: {error}", self.values.display())),
         }
     }
 
-    pub(crate) fn evaluate(&self, definitions: &Value) -> Result<String, String> {
-        evaluate_json(&self.invocation(definitions, "result.options")?)
+    pub(crate) fn evaluate(&self, definitions: &Value) -> Result<Options, String> {
+        let mut program = self.invocation(definitions, "result.config")?;
+        let config = program
+            .eval()
+            .map_err(|error| nickel_error(&program, error))?;
+        read_options(&mut program, &config)
     }
 
     pub(crate) fn save_and_generate(
@@ -69,8 +100,9 @@ impl Config {
         definitions: &Value,
         profile_changed: bool,
     ) -> Result<Vec<PathBuf>, String> {
-        let outputs: Vec<Output> = serde_json::from_str(&evaluate_json(
-            &self.invocation(definitions, "runtime.plan result")?,
+        let outputs: Vec<Output> = serde_json::from_str(&export(
+            self.invocation(definitions, "runtime.plan result")?,
+            ExportFormat::Json,
         )?)
         .map_err(|error| error.to_string())?;
         let entry = destination(&self.entry)?;
@@ -97,13 +129,14 @@ impl Config {
             ));
         }
         if profile_changed {
-            let mut context = context();
-            let value = context
-                .eval_deep_for_export(&json_expression(definitions))
-                .map_err(nickel_error)?;
+            let program = build_program(ProgramBuilder::new().add_source_with_format(
+                io::Cursor::new(definitions.to_string()),
+                "<profile>",
+                InputFormat::Json,
+            ))?;
             files.push(Output {
                 path: profile,
-                content: context.expr_to_toml(&value).map_err(nickel_error)?,
+                content: export(program, ExportFormat::Toml)?,
             });
         }
 
@@ -129,6 +162,72 @@ impl Config {
         }
         Ok(written)
     }
+}
+
+fn read_options(program: &mut Program<CacheImpl>, config: &NickelValue) -> Result<Options, String> {
+    let record = config
+        .as_record()
+        .ok_or("Expected a Nickel configuration record")?;
+    let mut options = Options::new();
+    let Some(record) = record.into_opt() else {
+        return Ok(options);
+    };
+
+    for (name, field) in &record.fields {
+        let metadata = &field.metadata;
+        if metadata.not_exported() || metadata.priority() > &MergePriority::Neutral {
+            continue;
+        }
+        let Some(value) = field.value_with_pending_contracts() else {
+            if metadata.opt() {
+                continue;
+            }
+            return Err(format!("Missing value for option `{name}`"));
+        };
+        let value = program
+            .eval_closure(value.into())
+            .map_err(|error| nickel_error(program, error.into()))?;
+        let is_dictionary = metadata
+            .iter_annots()
+            .any(|annotation| matches!(annotation.typ.typ, TypeF::Dict { .. }));
+        let node = if value.as_record().is_some() && !is_dictionary {
+            let children = read_options(program, &value)?;
+            if children.is_empty() {
+                continue;
+            }
+            Node::Section(children)
+        } else {
+            Node::Option(OptionSpec {
+                description: metadata.doc().unwrap_or_default().to_owned(),
+                value: option_value(program, value)?,
+            })
+        };
+        options.insert(name.label().to_owned(), node);
+    }
+
+    Ok(options)
+}
+
+fn option_value(program: &mut Program<CacheImpl>, value: NickelValue) -> Result<Value, String> {
+    // Force and serialize this value in the VM that holds its bindings.
+    let expression = make::op2(
+        BinaryOp::Serialize,
+        NickelValue::enum_tag_posless("Json"),
+        make::op1(
+            UnaryOp::Force {
+                ignore_not_exported: true,
+            },
+            value,
+        ),
+    );
+    let json = program
+        .eval_closure(expression.into())
+        .map_err(|error| nickel_error(program, error.into()))?;
+    parse_json(
+        json.as_string()
+            .expect("Nickel serializer returns a string")
+            .as_str(),
+    )
 }
 
 fn destination(path: &Path) -> Result<PathBuf, String> {
@@ -181,11 +280,23 @@ fn parse_json(text: &str) -> Result<Value, String> {
     serde_json::from_str(text).map_err(|error| error.to_string())
 }
 
-fn json_expression(value: &Value) -> String {
-    format!(
-        "(std.deserialize 'Json {})",
-        nickel_string(&value.to_string())
-    )
+// The compiler prepares literal records and arrays for recursive merges.
+fn nickel_literal(value: &Value) -> String {
+    match value {
+        Value::String(text) => nickel_string(text),
+        Value::Array(items) => {
+            let items: Vec<_> = items.iter().map(nickel_literal).collect();
+            format!("[{}]", items.join(", "))
+        }
+        Value::Object(fields) => {
+            let fields: Vec<_> = fields
+                .iter()
+                .map(|(key, value)| format!("{} = {}", nickel_string(key), nickel_literal(value)))
+                .collect();
+            format!("{{{}}}", fields.join(", "))
+        }
+        _ => value.to_string(),
+    }
 }
 
 fn nickel_path(path: &Path) -> Result<String, String> {
@@ -213,29 +324,80 @@ fn nickel_string(value: &str) -> String {
     literal
 }
 
-fn nickel_error(error: Error) -> String {
-    let mut diagnostic = Vec::new();
-    match error.format(&mut diagnostic, ErrorFormat::Text) {
-        Ok(()) => String::from_utf8_lossy(&diagnostic).trim_end().to_owned(),
-        Err(_) => format!("{error:?}"),
-    }
+fn nickel_error(program: &Program<CacheImpl>, error: Error) -> String {
+    report_as_str(&mut program.files(), error, ColorOpt::Never)
+        .trim_end()
+        .to_owned()
 }
 
-fn context() -> Context {
-    let import_paths = env::var_os("NICKEL_IMPORT_PATH")
-        .map(|paths| {
-            env::split_paths(&paths)
-                .map(PathBuf::into_os_string)
-                .collect()
+fn build_program(builder: ProgramBuilder) -> Result<Program<CacheImpl>, String> {
+    let import_paths = env::var_os("NICKEL_IMPORT_PATH");
+    builder
+        .add_import_paths(import_paths.iter().flat_map(env::split_paths))
+        .build::<CacheImpl>()
+        .map_err(|error| error.to_string())
+}
+
+fn export(mut program: Program<CacheImpl>, format: ExportFormat) -> Result<String, String> {
+    let value = program
+        .eval_full_for_export()
+        .map_err(|error| nickel_error(&program, error))?;
+    serialize::validate(format, &value)
+        .and_then(|()| serialize::to_string(format, &value))
+        .map_err(|error| {
+            nickel_error(
+                &program,
+                error.with_pos_table(program.pos_table().clone()).into(),
+            )
         })
-        .unwrap_or_default();
-    Context::new().with_added_import_paths(import_paths)
 }
 
-fn evaluate_json(expression: &str) -> Result<String, String> {
-    let mut context = context();
-    let value = context
-        .eval_deep_for_export(expression)
-        .map_err(nickel_error)?;
-    context.expr_to_json(&value).map_err(nickel_error)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_uses_schema_metadata_and_evaluates_visible_values() {
+        let directory = tempfile::tempdir().unwrap();
+        let entry = directory.path().join("project.ncl");
+        fs::write(
+            &entry,
+            r#"
+            let Schema = {
+              meta,
+              settings.hosts | Array String | doc "Additional hosts." | default = ["localhost"],
+              settings.files | { _ : String } | default = {},
+              internal | not_exported,
+              generated | Number,
+            } in
+            {
+              evaluate = fun definitions => {
+                config | Schema = {
+                  internal = std.fail_with "hidden configuration was evaluated",
+                  generated | force = std.fail_with "derived output was evaluated",
+                } & definitions,
+                outputs = [],
+              },
+            }
+        "#,
+        )
+        .unwrap();
+        let config = Config::new(&entry, None).unwrap();
+        fs::write(&config.values, "[settings]\nhosts = [\"example.org\"]\n").unwrap();
+        let options = config.evaluate(&config.load().unwrap()).unwrap();
+
+        assert_eq!(options.keys().collect::<Vec<_>>(), ["meta", "settings"]);
+        let Node::Section(settings) = &options["settings"] else {
+            panic!("settings should be a section");
+        };
+        let Node::Option(hosts) = &settings["hosts"] else {
+            panic!("hosts should be an array input");
+        };
+        assert_eq!(hosts.description, "Additional hosts.");
+        assert_eq!(hosts.value, json!(["example.org"]));
+        let Node::Option(files) = &settings["files"] else {
+            panic!("files should be a dictionary input");
+        };
+        assert_eq!(files.value, json!({}));
+    }
 }
