@@ -13,7 +13,7 @@ use std::process::ExitCode;
 struct Args {
     #[arg(value_name = "ENTRY.ncl", value_parser = parse_entry)]
     entry: PathBuf,
-    #[arg(long, value_name = "DIR", help = "Default working directory")]
+    #[arg(long, value_name = "DIR", help = "Initial profile working directory")]
     work_dir: Option<PathBuf>,
 }
 

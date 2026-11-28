@@ -161,9 +161,15 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
                 actions.add_child(Button::new_raw("[Apply]", |s| {
                     apply(s);
                 }));
-                actions.add_child(DummyView.fixed_width(1));
             }
-            actions.add_child(Button::new_raw("[Reset]", reset));
+            let launch_path = matches!(row.path.as_slice(), [section, name]
+                if section == "meta" && matches!(name.as_str(), "work_dir" | "entry_path"));
+            if !launch_path {
+                if !value.is_boolean() {
+                    actions.add_child(DummyView.fixed_width(1));
+                }
+                actions.add_child(Button::new_raw("[Reset]", reset));
+            }
             details.add_child(actions);
             details.add_child(
                 TextView::new("")

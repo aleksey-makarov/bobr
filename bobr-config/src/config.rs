@@ -64,25 +64,61 @@ impl Config {
     ) -> Result<Program<CacheImpl>, String> {
         let source = format!(
             "let runtime = ({RUNTIME}) in
-             let result = runtime.evaluate (import {entry})
-               {{ work_dir = {work_dir}, entry_path = {entry} }} {profile}
+             let result = (import {entry}).evaluate {profile}
              in {expression}",
             entry = nickel_path(&self.entry)?,
-            work_dir = nickel_path(&self.work_dir)?,
             profile = nickel_literal(definitions),
         );
         build_program(ProgramBuilder::new().add_source_string(source, "<source>"))
     }
 
     pub(crate) fn load(&self) -> Result<Value, String> {
-        match fs::metadata(&self.values) {
+        let mut definitions = match fs::metadata(&self.values) {
             Ok(_) => {
                 let program = build_program(ProgramBuilder::new().add_path(&self.values))?;
-                parse_json(&export(program, ExportFormat::Json)?)
+                parse_json(&export(program, ExportFormat::Json)?)?
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(json!({})),
-            Err(error) => Err(format!("{}: {error}", self.values.display())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
+            Err(error) => return Err(format!("{}: {error}", self.values.display())),
+        };
+        let meta = definitions
+            .as_object_mut()
+            .ok_or("Expected a profile record")?
+            .entry("meta")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or("Expected a record for profile meta")?;
+        let mut changed = false;
+        for (name, path) in [("work_dir", &self.work_dir), ("entry_path", &self.entry)] {
+            if !meta.contains_key(name) {
+                meta.insert(
+                    name.to_owned(),
+                    Value::String(path_string(path)?.to_owned()),
+                );
+                changed = true;
+            }
         }
+        if changed {
+            let entry = self
+                .entry
+                .canonicalize()
+                .map_err(|error| format!("{}: {error}", self.entry.display()))?;
+            if !entry.is_file() {
+                return Err(format!("Entry is not a file: {}", entry.display()));
+            }
+            let profile = destination(&self.values)?;
+            if entry == profile {
+                return Err(format!(
+                    "Profile points to the entry file: {}",
+                    profile.display()
+                ));
+            }
+            let (path, temporary) = stage(profile_output(profile, &definitions)?)?;
+            temporary
+                .persist(&path)
+                .map_err(|error| format!("{}: {}", path.display(), error.error))?;
+        }
+        Ok(definitions)
     }
 
     pub(crate) fn evaluate(&self, definitions: &Value) -> Result<Options, String> {
@@ -127,15 +163,7 @@ impl Config {
             ));
         }
         if profile_changed {
-            let program = build_program(ProgramBuilder::new().add_source_with_format(
-                io::Cursor::new(definitions.to_string()),
-                "<profile>",
-                InputFormat::Json,
-            ))?;
-            files.push(Output {
-                path: profile,
-                content: export(program, ExportFormat::Toml)?,
-            });
+            files.push(profile_output(profile, definitions)?);
         }
 
         let staged = files
@@ -259,6 +287,18 @@ fn destination(path: &Path) -> Result<PathBuf, String> {
     Err(format!("Cannot resolve path: {}", path.display()))
 }
 
+fn profile_output(path: PathBuf, definitions: &Value) -> Result<Output, String> {
+    let program = build_program(ProgramBuilder::new().add_source_with_format(
+        io::Cursor::new(definitions.to_string()),
+        "<profile>",
+        InputFormat::Json,
+    ))?;
+    Ok(Output {
+        path,
+        content: export(program, ExportFormat::Toml)?,
+    })
+}
+
 fn stage(output: Output) -> Result<(PathBuf, tempfile::NamedTempFile), String> {
     let parent = output
         .path
@@ -353,6 +393,41 @@ fn export(mut program: Program<CacheImpl>, format: ExportFormat) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_initializes_only_missing_profile_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let entry = directory.path().join("project.ncl");
+        fs::write(&entry, "{}").unwrap();
+        let work_dir = directory.path().join("build");
+        let config = Config::new(&entry, Some(&work_dir)).unwrap();
+        let initial = config.load().unwrap();
+        assert_eq!(
+            initial["meta"],
+            json!({ "work_dir": work_dir, "entry_path": entry })
+        );
+
+        fs::write(
+            &config.values,
+            "[meta]\nwork_dir = \"/saved\"\n[settings]\nname = \"guest\"\n",
+        )
+        .unwrap();
+        let completed = config.load().unwrap();
+        assert_eq!(
+            completed["meta"],
+            json!({ "work_dir": "/saved", "entry_path": entry })
+        );
+        assert_eq!(completed["settings"], json!({ "name": "guest" }));
+
+        let saved = format!(
+            "# Keep this comment\n{}",
+            fs::read_to_string(&config.values).unwrap()
+        );
+        fs::write(&config.values, &saved).unwrap();
+        let other_launch = Config::new(&entry, None).unwrap();
+        assert_eq!(other_launch.load().unwrap(), completed);
+        assert_eq!(fs::read_to_string(&config.values).unwrap(), saved);
+    }
 
     #[test]
     fn editor_uses_schema_metadata_and_evaluates_visible_values() {

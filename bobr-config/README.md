@@ -5,14 +5,16 @@ A terminal configuration editor and file generator for Nickel projects.
 Run `bobr-config [--work-dir DIR] project.ncl` to edit a configuration.
 **Save and generate** writes the project's output files and saves edits to
 the sibling `project.values.toml` when its values change. Reset removes an
-explicit value.
+explicit value for fields other than the two required launch paths.
 
 Run `./bobr-config.sh [--work-dir DIR] project.ncl` to generate with standalone
-Nickel using the saved values or, if the profile is missing, the defaults.
+Nickel using the saved values.
 
-Both commands resolve relative arguments from the launch directory.
-`--work-dir` sets the default for `meta.work_dir`. The launch directory
-supplies this default when the flag is omitted.
+Both commands resolve relative arguments from the launch directory and
+create the profile at startup if needed. They fill missing
+`meta.work_dir` and `meta.entry_path` with absolute paths.
+`--work-dir` supplies a missing `meta.work_dir`, with the launch directory
+as the default. The input argument selects the Nickel file to import.
 
 Run the included example from the `bobr-config/` directory with either command.
 Delete the generated `examples/etc/` directory before each generation to
@@ -36,9 +38,8 @@ evaluate : Definitions -> { config: Record, outputs: Array Output }
 Output = { path, format, content }
 ```
 
-- Both commands build `Definitions` by merging saved edits with `| default`
-  values for `meta.work_dir` and `meta.entry_path`. A relative `meta.work_dir`
-  in the profile is resolved from the default working directory.
+- Both commands pass the profile as `Definitions`. The shared `meta` module
+  requires absolute paths for `meta.work_dir` and `meta.entry_path`.
 - The editor reads fields and `| doc "…"` descriptions from `config`.
   It skips fields and branches marked `| not_exported` or with a merge
   priority above the profile's priority of zero, including `| force`.

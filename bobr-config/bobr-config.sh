@@ -19,7 +19,7 @@ parser = argparse.ArgumentParser(
 )
 parser.add_argument("entry", metavar="ENTRY.ncl")
 parser.add_argument(
-    "--work-dir", metavar="DIR", action="append", default=[], help="Default working directory"
+    "--work-dir", metavar="DIR", action="append", default=[], help="Initial profile working directory"
 )
 args = parser.parse_args(sys.argv[2:])
 if len(args.work_dir) > 1:
@@ -56,25 +56,14 @@ def destination(path):
     raise ValueError(f"Cannot resolve path: {path}")
 
 
-try:
-    source = f"(import {literal(str(profile))} as 'Toml)" if profile.exists() else "{}"
-    expression = f"""
-    let runtime = import {literal(str(directory / "runtime.ncl"))} in
-    let result = runtime.evaluate (import {literal(entry)})
-      {{ work_dir = {literal(work_dir)}, entry_path = {literal(entry)} }} {source}
-    in runtime.plan result
-    """
+def evaluate(expression):
     result = subprocess.run(["nickel", "export"], input=expression, text=True, stdout=subprocess.PIPE)
     if result.returncode:
         sys.exit(result.returncode)
-    outputs = json.loads(result.stdout)
-    files = {}
-    protected = [destination(Path(entry)), destination(profile)]
-    for output in outputs:
-        path = destination(Path(output["path"]))
-        if any(path.is_relative_to(other) or other.is_relative_to(path) for other in (*protected, *files)):
-            raise ValueError(f"Conflicting destination: {path}")
-        files[path] = output["content"]
+    return json.loads(result.stdout)
+
+
+def write_files(files):
     staged = {}
     try:
         for path, content in files.items():
@@ -84,10 +73,48 @@ try:
                 file.write(content)
         for path, temporary in staged.items():
             os.replace(temporary, path)
-            print(f"Wrote {path}")
     finally:
         for temporary in staged.values():
             temporary.unlink(missing_ok=True)
+
+
+try:
+    entry_path = Path(entry).resolve(strict=True)
+    if not entry_path.is_file():
+        raise ValueError(f"Entry is not a file: {entry_path}")
+    profile_path = destination(profile)
+    if profile_path == entry_path:
+        raise ValueError(f"Profile points to the entry file: {profile_path}")
+
+    profile_import = f"(import {literal(str(profile))} as 'Toml)"
+    source = profile_import if profile.exists() else "{}"
+    initial = evaluate(f"""
+    let profile = {source} in
+    let meta = std.record.get_or "meta" {{}} profile in
+    if std.record.has_field "work_dir" meta && std.record.has_field "entry_path" meta then
+      null
+    else
+      std.serialize 'Toml ({{
+        meta.work_dir | default = {literal(work_dir)},
+        meta.entry_path | default = {literal(entry)},
+      }} & profile)
+    """)
+    if initial is not None:
+        write_files({profile_path: initial})
+
+    outputs = evaluate(f"""
+    let runtime = import {literal(str(directory / "runtime.ncl"))} in
+    runtime.plan ((import {literal(entry)}).evaluate {profile_import})
+    """)
+    files = {}
+    for output in outputs:
+        path = destination(Path(output["path"]))
+        if any(path.is_relative_to(other) or other.is_relative_to(path) for other in (entry_path, profile_path, *files)):
+            raise ValueError(f"Conflicting destination: {path}")
+        files[path] = output["content"]
+    write_files(files)
+    for path in files:
+        print(f"Wrote {path}")
 except (OSError, ValueError) as error:
     sys.exit(str(error))
 PY
