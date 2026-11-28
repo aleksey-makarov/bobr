@@ -5,16 +5,20 @@ mod ui;
 
 use clap::Parser;
 use config::Config;
+use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(about = "Edit a Nickel configuration and generate its files")]
 struct Args {
-    #[arg(value_name = "ENTRY.ncl", value_parser = parse_entry)]
-    entry: PathBuf,
+    #[arg(value_name = "ENTRY.ncl", value_parser = parse_entry, required_unless_present = "init_lib")]
+    entry: Option<PathBuf>,
     #[arg(long, value_name = "DIR", help = "Initial profile working directory")]
     work_dir: Option<PathBuf>,
+    #[arg(long, conflicts_with_all = ["entry", "work_dir"], help = "Create lib/ in the current directory")]
+    init_lib: bool,
 }
 
 fn parse_entry(entry: &str) -> Result<PathBuf, &'static str> {
@@ -27,11 +31,76 @@ fn parse_entry(entry: &str) -> Result<PathBuf, &'static str> {
 }
 
 fn run(args: Args) -> Result<(), String> {
-    let config = Config::new(&args.entry, args.work_dir.as_deref())?;
-    for path in ui::run(config, &args.entry.to_string_lossy())? {
+    if args.init_lib {
+        return init_library(Path::new("lib"));
+    }
+    let entry = args.entry.expect("entry is required outside of --init-lib");
+    let config = Config::new(&entry, args.work_dir.as_deref())?;
+    for path in ui::run(config, &entry.to_string_lossy())? {
         println!("Wrote {}", path.display());
     }
     Ok(())
+}
+
+fn init_library(directory: &Path) -> Result<(), String> {
+    let mut missing = Vec::new();
+    for (name, content) in [
+        ("module.ncl", include_str!("../lib/module.ncl")),
+        ("meta.ncl", include_str!("../lib/meta.ncl")),
+    ] {
+        let path = directory.join(name);
+        if !library_file_matches(&path, content)? {
+            missing.push((path, content));
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+
+    fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    let mut staged = Vec::new();
+    for (path, content) in missing {
+        let mut temporary = tempfile::NamedTempFile::new_in(directory)
+            .map_err(|error| format!("{}: {error}", directory.display()))?;
+        temporary
+            .write_all(content.as_bytes())
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        staged.push((path, content, temporary));
+    }
+    for (path, content, temporary) in staged {
+        match temporary.persist_noclobber(&path) {
+            Ok(_) => println!("Wrote {}", path.display()),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                if !library_file_matches(&path, content)? {
+                    return Err(format!(
+                        "{} disappeared during initialization",
+                        path.display()
+                    ));
+                }
+            }
+            Err(error) => return Err(format!("{}: {}", path.display(), error.error)),
+        }
+    }
+    Ok(())
+}
+
+fn library_file_matches(path: &Path, content: &str) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    }
+    if !path.is_file() {
+        return Err(format!("{}: expected a file", path.display()));
+    }
+    let existing = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    if existing != content.as_bytes() {
+        return Err(format!(
+            "{} differs from the bundled library",
+            path.display()
+        ));
+    }
+    Ok(true)
 }
 
 fn main() -> ExitCode {
