@@ -1,4 +1,4 @@
-let { Module, .. } = import "../core.ncl" in
+let Module = import "../lib/module.ncl" in
 let Port = import "port-type.ncl" in
 {
   Schema.firewall = {

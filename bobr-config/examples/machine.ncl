@@ -1,4 +1,5 @@
-let { Module, meta } = import "core.ncl" in
+let Module = import "lib/module.ncl" in
+let meta = import "lib/meta.ncl" in
 let machine =
   (import "modules/openssh.ncl")
   & (import "modules/weston.ncl")

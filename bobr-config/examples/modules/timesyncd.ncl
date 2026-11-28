@@ -1,4 +1,4 @@
-let { Module, .. } = import "../core.ncl" in
+let Module = import "../lib/module.ncl" in
 let networking = import "networking.ncl" in
 (networking & {
   Schema.timesyncd = {

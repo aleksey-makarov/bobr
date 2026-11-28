@@ -62,16 +62,14 @@ impl Config {
         definitions: &Value,
         expression: &str,
     ) -> Result<Program<CacheImpl>, String> {
-        let defaults = json!({
-            "work_dir": path_string(&self.work_dir)?,
-            "entry_path": path_string(&self.entry)?,
-        });
         let source = format!(
             "let runtime = ({RUNTIME}) in
-             let result = (import {}).evaluate (runtime.with_defaults {} {}) in {expression}",
-            nickel_path(&self.entry)?,
-            nickel_literal(&defaults),
-            nickel_literal(definitions),
+             let result = runtime.evaluate (import {entry})
+               {{ work_dir = {work_dir}, entry_path = {entry} }} {profile}
+             in {expression}",
+            entry = nickel_path(&self.entry)?,
+            work_dir = nickel_path(&self.work_dir)?,
+            profile = nickel_literal(definitions),
         );
         build_program(ProgramBuilder::new().add_source_string(source, "<source>"))
     }

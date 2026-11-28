@@ -56,13 +56,13 @@ def destination(path):
     raise ValueError(f"Cannot resolve path: {path}")
 
 
-defaults = json.dumps({"work_dir": work_dir, "entry_path": entry})
 try:
     source = f"(import {literal(str(profile))} as 'Toml)" if profile.exists() else "{}"
     expression = f"""
     let runtime = import {literal(str(directory / "runtime.ncl"))} in
-    let definitions = runtime.with_defaults (std.deserialize 'Json {literal(defaults)}) {source} in
-    runtime.plan ((import {literal(entry)}).evaluate definitions)
+    let result = runtime.evaluate (import {literal(entry)})
+      {{ work_dir = {literal(work_dir)}, entry_path = {literal(entry)} }} {source}
+    in runtime.plan result
     """
     result = subprocess.run(["nickel", "export"], input=expression, text=True, stdout=subprocess.PIPE)
     if result.returncode:

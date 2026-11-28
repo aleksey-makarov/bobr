@@ -1,16 +1,12 @@
-let with_defaults = fun defaults definitions =>
-  let meta = std.record.get_or "meta" {} definitions in
-  let directory = std.record.get_or "work_dir" defaults.work_dir meta | String in
-  let work_dir =
-    if std.string.is_match "^/" directory then directory else "%{defaults.work_dir}/%{directory}"
-  in
-  let entry_path = std.record.get_or "entry_path" defaults.entry_path meta in
-  let resolved =
-    meta
-    |> std.record.update "work_dir" work_dir
-    |> std.record.update "entry_path" entry_path
-  in
-  std.record.update "meta" resolved definitions
+let evaluate = fun project { work_dir, entry_path } profile =>
+  let ResolveWorkDir = std.contract.custom (fun _ directory =>
+    'Ok (if std.string.is_match "^/" directory then directory else "%{work_dir}/%{directory}")
+  ) in
+  let defaults = {
+    meta.work_dir | String | ResolveWorkDir | default = work_dir,
+    meta.entry_path | default = entry_path,
+  } in
+  project.evaluate (defaults & profile)
 in
 
 let plan = fun result =>
@@ -34,4 +30,4 @@ let plan = fun result =>
       std.fail_with "Output path must be absolute: %{std.serialize 'Json path}"
   )
 in
-{ include with_defaults, include plan }
+{ include evaluate, include plan }

@@ -1,4 +1,4 @@
-let { Module, .. } = import "../core.ncl" in
+let Module = import "../lib/module.ncl" in
 let system = import "system.ncl" in
 let qemu = import "qemu.ncl" in
 (system & qemu & {

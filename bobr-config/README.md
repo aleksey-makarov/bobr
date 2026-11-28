@@ -36,9 +36,9 @@ evaluate : Definitions -> { config: Record, outputs: Array Output }
 Output = { path, format, content }
 ```
 
-- Both commands build `Definitions` from the saved edits, filling missing
-  `meta.work_dir` and `meta.entry_path` with the absolute working directory
-  and entry file path.
+- Both commands build `Definitions` by merging saved edits with `| default`
+  values for `meta.work_dir` and `meta.entry_path`. A relative `meta.work_dir`
+  in the profile is resolved from the default working directory.
 - The editor reads fields and `| doc "…"` descriptions from `config`.
   It skips fields and branches marked `| not_exported` or with a merge
   priority above the profile's priority of zero, including `| force`.
@@ -55,10 +55,12 @@ Output = { path, format, content }
 
 ## Module library
 
+[`lib/module.ncl`](lib/module.ncl) supplies the `Module` contract.
+[`lib/meta.ncl`](lib/meta.ncl) is a module that declares the launch paths.
 Each module merges its dependencies with its own `Schema` and `config`
 using Nickel's `&` and applies the `Module` contract. The entry file
 [`examples/machine.ncl`](examples/machine.ncl) merges the selected modules,
-the `meta` schema, and the profile, then applies the contract to the result.
+the `meta` module, and the profile, then applies the contract to the result.
 
 Run `nickel eval --field config examples/modules/openssh.ncl` to check the
 module and its dependencies with their defaults, including hidden fields.

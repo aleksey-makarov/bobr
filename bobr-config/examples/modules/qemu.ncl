@@ -1,4 +1,4 @@
-let { Module, .. } = import "../core.ncl" in
+let Module = import "../lib/module.ncl" in
 {
   Schema.qemu = {
     vcpus | std.number.Nat | doc "Number of virtual CPUs allocated to the QEMU guest." | default = 2,
