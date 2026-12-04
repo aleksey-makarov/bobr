@@ -9,29 +9,29 @@
 //! deliberate: the store (`bobr-store`) answers questions about objects, not about where one
 //! particular build writes its logs and scratch.
 //!
-//! All three come from the request: `bobr` neither picks the name nor creates
-//! the directories. Whoever names a run is the one who can keep two runs from
-//! claiming the same one.
+//! Bobr allocates a fresh pair of directories for every run under the store.
 //!
 
 use crate::Workspace;
 use crate::fsutil;
 use serde_json::{Map, Value, json};
 use std::fs;
+use std::io::ErrorKind;
 use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use time::OffsetDateTime;
+use time::macros::format_description;
 
 /// Why a run could not be set up or one of its workspaces could not be
 /// allocated.
 ///
-/// The two variants keep the caller's distinction: a request that names a bad
-/// run id or a missing directory is the caller's mistake, everything else is an
-/// environment failure met while working.
+/// Invalid input and failures in the filesystem are reported separately.
 #[derive(Debug)]
 pub enum RunError {
-    /// The request described the run incorrectly (bad id, missing directory).
+    /// The store or supplied run directories cannot be used for a run.
     InvalidRequest(String),
     /// A run-scoped operation failed: allocating a workspace, recording it, or
     /// managing its scratch directory.
@@ -62,12 +62,77 @@ pub struct Run {
 }
 
 impl Run {
-    /// Takes the directories and the name of one run, as given in the request.
+    /// Allocates new log and work directories and publishes `logs/latest`.
     ///
-    /// Both directories must already exist: whoever names a run is also the one
-    /// who creates its directories, and that is where uniqueness is decided.
-    /// `bobr` writes into what it is given -- two runs pointed at one directory
-    /// will collide when the first workspace is created, not silently merge.
+    /// The caller supplies the canonical root of an existing store.
+    pub fn allocate(store_root: &Path) -> Result<Self, RunError> {
+        let store_dev = fs::metadata(store_root)
+            .map_err(|error| run_io_error("inspect store", store_root, error))?
+            .dev();
+        let logs_root = store_root.join("logs");
+        let work_root = store_root.join("work");
+        for root in [&logs_root, &work_root] {
+            fs::create_dir_all(root)
+                .map_err(|error| run_io_error("create run directory root", root, error))?;
+        }
+        let work_dev = fs::metadata(&work_root)
+            .map_err(|error| run_io_error("inspect run directory root", &work_root, error))?
+            .dev();
+        if work_dev != store_dev {
+            return Err(RunError::InvalidRequest(format!(
+                "work directory '{}' must be on the same filesystem as store '{}'",
+                work_root.display(),
+                store_root.display()
+            )));
+        }
+
+        let timestamp = OffsetDateTime::now_utc()
+            .format(format_description!(
+                "[year repr:last_two][month][day][hour][minute][second]"
+            ))
+            .map_err(|error| RunError::Failed(format!("failed to format run ID: {error}")))?;
+
+        for attempt in 0..1000 {
+            let run_id = if attempt == 0 {
+                timestamp.clone()
+            } else {
+                format!("{timestamp}.{attempt:03}")
+            };
+            let logs = logs_root.join(&run_id);
+            let work = work_root.join(&run_id);
+            match fs::create_dir(&logs) {
+                Ok(()) => (),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(run_io_error("create run log directory", &logs, error)),
+            }
+            if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&work) {
+                fs::remove_dir(&logs)
+                    .map_err(|error| run_io_error("release run log directory", &logs, error))?;
+                if error.kind() == ErrorKind::AlreadyExists {
+                    continue;
+                }
+                return Err(run_io_error("create run work directory", &work, error));
+            }
+
+            let run = Self::new(run_id, &logs, &work)?;
+            // The new log directory gives this staging link a private name.
+            let staging = logs.join(".latest");
+            let latest = logs_root.join("latest");
+            symlink(run.run_id(), &staging)
+                .map_err(|error| run_io_error("stage latest run link", &staging, error))?;
+            if let Err(error) = fs::rename(&staging, &latest) {
+                let _ = fs::remove_file(&staging);
+                return Err(run_io_error("publish latest run link", &latest, error));
+            }
+            return Ok(run);
+        }
+        Err(RunError::Failed(format!(
+            "failed to reserve a run ID under '{}'",
+            logs_root.display()
+        )))
+    }
+
+    /// Uses an existing pair of directories for a run with the given name.
     pub fn new(run_id: String, logs_dir: &Path, work_dir: &Path) -> Result<Self, RunError> {
         validate_run_id(&run_id)?;
         let logs_dir = validate_run_dir(logs_dir, "log")?;
@@ -312,9 +377,11 @@ fn safe_log_component(value: &str) -> String {
         .collect()
 }
 
-/// A run id names the run in the records it leaves behind, and callers
-/// conventionally name the run directories after it. Keep it to something that
-/// reads well in both places, and that cannot be mistaken for a path.
+fn run_io_error(action: &str, path: &Path, error: std::io::Error) -> RunError {
+    RunError::Failed(format!("failed to {action} '{}': {error}", path.display()))
+}
+
+/// Keep the run ID readable and safe to use as a directory name.
 fn validate_run_id(run_id: &str) -> Result<(), RunError> {
     const MAX_RUN_ID_LEN: usize = 64;
 
@@ -346,7 +413,7 @@ fn validate_run_dir(dir: &Path, label: &str) -> Result<PathBuf, RunError> {
         )));
     }
     let canonical = fs::canonicalize(dir).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
+        if error.kind() == ErrorKind::NotFound {
             RunError::InvalidRequest(format!(
                 "run {label} directory must exist: '{}'",
                 dir.display()

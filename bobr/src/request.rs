@@ -14,18 +14,18 @@ use url::Url;
 /// a recipe layer emitting a different schema is talking to the wrong version.
 /// `bobr --version` reports it, so a caller can compare before building rather
 /// than discovering the mismatch in the parse error.
-pub const REQUEST_SCHEMA: &str = "bobr-request-v6";
+pub const REQUEST_SCHEMA: &str = "bobr-request-v7";
 
 /// Schema marker for the request format. It deserializes only from the exact
 /// schema string, so the format version is enforced declaratively at parse
 /// time and never needs to live as data on `Request`.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RequestSchemaV6;
+pub(crate) struct RequestSchemaV7;
 
-impl<'de> Deserialize<'de> for RequestSchemaV6 {
+impl<'de> Deserialize<'de> for RequestSchemaV7 {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         match String::deserialize(deserializer)?.as_str() {
-            REQUEST_SCHEMA => Ok(RequestSchemaV6),
+            REQUEST_SCHEMA => Ok(RequestSchemaV7),
             other => Err(D::Error::custom(format!(
                 "unsupported request schema '{other}'"
             ))),
@@ -100,19 +100,16 @@ pub(crate) struct Secondaries {
 
 /// A parsed unified Realizer request.
 ///
-/// The request names the working store and run, an ordered non-empty goal set,
+/// The request names the working store, an ordered non-empty goal set,
 /// the complete recipe-node graph, acquisition limits, and optional secondary
 /// providers. Construct it with [`Request::parse_json`].
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
-    // Validated at deserialization via RequestSchemaV6; never read afterwards.
+    // Validated at deserialization via RequestSchemaV7; never read afterwards.
     #[allow(dead_code)]
-    pub(crate) schema: RequestSchemaV6,
+    pub(crate) schema: RequestSchemaV7,
     pub(crate) store: PathBuf,
-    pub(crate) logs: PathBuf,
-    pub(crate) work: PathBuf,
-    pub(crate) run_id: String,
     pub(crate) quiet: Option<bool>,
     pub(crate) jobs: Option<usize>,
     #[serde(default)]
@@ -152,11 +149,6 @@ impl Request {
         }
         validate_secondaries(&request.store, &mut request.secondaries)?;
         Ok(request)
-    }
-
-    /// Returns the run work directory supplied by the request.
-    pub fn work_dir(&self) -> &Path {
-        &self.work
     }
 }
 
@@ -414,53 +406,34 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn request_names_the_run_and_its_directories() {
-        let request = Request::parse_json(
-            json!({
-                "schema": "bobr-request-v6",
-                "store": "/store",
-                "logs": "/logs/run",
-                "work": "/work/run",
-                "run_id": "260803120000",
-                "goals": ["root"],
-                "nodes": { "root": { "name": "hello", "tag": "Group", "config": {}, "inputs": {} } }
-            })
-            .to_string()
-            .as_bytes(),
-        )
-        .unwrap();
-
+    fn request_accepts_store_and_rejects_run_fields() {
+        let base = json!({
+            "schema": REQUEST_SCHEMA,
+            "store": "/store",
+            "goals": ["root"],
+            "nodes": { "root": { "name": "hello", "tag": "Group", "config": {}, "inputs": {} } }
+        });
+        let request = Request::parse_json(&serde_json::to_vec(&base).unwrap()).unwrap();
         assert_eq!(request.store, PathBuf::from("/store"));
-        assert_eq!(request.logs, PathBuf::from("/logs/run"));
-        assert_eq!(request.work, PathBuf::from("/work/run"));
-        assert_eq!(request.run_id, "260803120000");
-    }
 
-    #[test]
-    fn request_without_a_run_is_rejected() {
-        let error = Request::parse_json(
-            json!({
-                "schema": "bobr-request-v6",
-                "store": "/store",
-                "goals": ["root"],
-                "nodes": { "root": { "name": "hello", "tag": "Group", "config": {}, "inputs": {} } }
-            })
-            .to_string()
-            .as_bytes(),
-        )
-        .unwrap_err();
-
-        assert!(
-            error.to_string().contains("missing field `logs`"),
-            "{error}"
-        );
+        for field in ["logs", "work", "run_id"] {
+            let mut request = base.clone();
+            request[field] = json!("run");
+            let error = Request::parse_json(&serde_json::to_vec(&request).unwrap()).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("unknown field `{field}`")),
+                "{error}"
+            );
+        }
     }
 
     #[test]
     fn the_previous_request_schema_is_rejected() {
         let error = Request::parse_json(
             json!({
-                "schema": "bobr-request-v5",
+                "schema": "bobr-request-v6",
                 "store": "/store",
                 "nodes": { "root": { "name": "hello", "tag": "Group", "config": {}, "inputs": {} } }
             })
@@ -472,7 +445,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("unsupported request schema 'bobr-request-v5'"),
+                .contains("unsupported request schema 'bobr-request-v6'"),
             "{error}"
         );
     }
@@ -480,11 +453,8 @@ mod tests {
     #[test]
     fn progress_policy_is_typed_defaulted_and_validated() {
         let base = json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": "/store",
-            "logs": "/logs/run",
-            "work": "/work/run",
-            "run_id": "run",
             "goals": ["root"],
             "nodes": { "root": { "name": "hello", "tag": "Group", "config": {}, "inputs": {} } }
         });
@@ -530,11 +500,8 @@ mod tests {
     #[test]
     fn request_requires_nonempty_known_unique_goals() {
         let base = json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": "/store",
-            "logs": "/logs/run",
-            "work": "/work/run",
-            "run_id": "run",
             "nodes": { "node": { "name": "hello", "tag": "Group", "config": {}, "inputs": {} } }
         });
         let mut empty = base.clone();
@@ -551,11 +518,8 @@ mod tests {
     #[test]
     fn request_validates_limits_and_normalized_local_providers() {
         let request = json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": "/store",
-            "logs": "/logs/run",
-            "work": "/work/run",
-            "run_id": "run",
             "goals": ["node"],
             "limits": {
                 "per_host_default": 2,
@@ -713,11 +677,8 @@ mod tests {
 
     fn remote_request(key: &Path) -> Value {
         json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": "/store",
-            "logs": "/logs/run",
-            "work": "/work/run",
-            "run_id": "run",
             "goals": ["node"],
             "secondaries": {
                 "repository_cache": "/store/repository-cache",

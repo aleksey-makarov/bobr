@@ -8,13 +8,13 @@ closed `status` vocabulary, and the format guarantees tooling may rely on.
 
 There are three output channels with distinct purposes:
 
-- **Run logs** (the request's `logs` directory) are the single source of truth
+- **Run logs** (`<store>/logs/<run-id>`) are the single source of truth
   for a run, for both humans (rendered) and machines (JSONL). Durable
   build-significant events go here; transient progress is screen-only.
   Diagnostics before logging is initialized and logging failures may appear
-  only on stderr. The caller names the directory and creates it; by convention
-  it is `<store>/logs/<run-id>` (see
-  [Request](./REQUEST.md)).
+  only on stderr. Bobr creates the directory and updates `<store>/logs/latest`
+  when it allocates a run. Use the run's directory to follow a specific build;
+  another invocation can update the symlink (see [Request](./REQUEST.md)).
 - **stderr** carries the live UI and human diagnostics. The progress renderer
   projects structured events onto the screen; CLI diagnostics and logging-error
   notices may also write there. In an interactive terminal (and not `quiet`) it
@@ -95,8 +95,6 @@ output never emit terminal control sequences.
 
 ```text
 <logs>/
-  context.json                         optional driver-owned run provenance
-  recipe-catalog.json                  optional driver-owned name/tag catalog
   events.jsonl                         run-level event log (the full audit log)
   index.jsonl                          workspace allocation index
   <serial>-<tag>[-<name>]/             one directory per built/materialized subject
@@ -104,20 +102,14 @@ output never emit terminal control sequences.
     raw/                               raw logs (for example, step stdout/stderr)
 ```
 
-The run-level `events.jsonl` is created exclusively: a run given a log directory
-another run already wrote to fails at once, rather than appending to someone
-else's audit trail. It is the full audit log of the run: it contains run-level
+Bobr creates the run-level `events.jsonl` in the newly allocated log directory.
+It is the full audit log of the run: it contains run-level
 events and every bound subject event. To inspect one subject, filter this file
 by `subject.build_key`; `subject_seq` preserves that subject's local order.
 
 Events may carry a subject identity without being bound to a subject workspace.
 Cache hits and repository network events use this form: they appear only in the
 run-level log and do **not** create a subject directory or `subject_seq`.
-
-`context.json` and `recipe-catalog.json` are not part of the event protocol and
-are not written by the Bobr logger. The standard recipes driver places them
-beside the event log so inspection tools can associate a store mapping with the
-Bobr/recipes versions and human-facing recipe labels observed by that run.
 
 ## Event record
 
@@ -155,9 +147,8 @@ producer can neither forge nor omit envelope fields.
 
 Field notes:
 
-- **`run_id` is not a field.** The request names the run, and by convention its
-  log directory is named after it; the id is constant for the whole run, so it is
-  not repeated per line.
+- **Run identity** comes from the log directory name. Bobr allocates it once
+  for the whole run and records the ID in each subject's `meta.json`.
 - **`seq`** is the primary order: a run-global monotonic counter, stamped once
   when the event is emitted. It is reliable regardless of timestamp granularity
   or parallelism. **`ts`** is secondary.

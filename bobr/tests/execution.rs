@@ -19,8 +19,8 @@ use std::time::Duration;
 use std::time::Instant;
 use support::{
     base_image_recipe, build_key_for_object, build_ref_count, execute_request, group_recipe,
-    last_run_logs_dir, recipe_node, remove_build_ref, source_recipe, spawn_test_oci_registry,
-    store_root, tree_file_recipe, write_request, write_request_with_options,
+    recipe_node, remove_build_ref, source_recipe, spawn_test_oci_registry, store_root,
+    tree_file_recipe, write_request, write_request_with_options,
 };
 #[cfg(feature = "integration-tests")]
 use support::{tree_directory_recipe, tree_symlink_recipe};
@@ -553,11 +553,10 @@ fn workspace_dir_count(workspace_root: &Path) -> usize {
     };
     let mut count = 0;
     for run in runs.flatten() {
-        let run_path = run.path();
-        if !run_path.is_dir() {
+        if !run.file_type().unwrap().is_dir() {
             continue;
         }
-        if let Ok(entries) = fs::read_dir(&run_path) {
+        if let Ok(entries) = fs::read_dir(run.path()) {
             for entry in entries.flatten() {
                 if entry.path().join("meta.json").is_file() {
                     count += 1;
@@ -600,8 +599,8 @@ fn second_cached_run_creates_no_new_workspaces() {
 }
 
 /// Parses the run-level `events.jsonl` of the run this test started last.
-fn latest_run_events(_workspace_root: &Path) -> Vec<Value> {
-    fs::read_to_string(last_run_logs_dir().join("events.jsonl"))
+fn latest_run_events(workspace_root: &Path) -> Vec<Value> {
+    fs::read_to_string(store_root(workspace_root).join("logs/latest/events.jsonl"))
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())

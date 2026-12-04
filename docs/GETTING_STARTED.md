@@ -16,6 +16,37 @@ tar -xf "v${BOBR_VERSION}.tar.gz"
 mv "bobr-recipes-${BOBR_VERSION}" bobr-recipes
 ```
 
+## Configure a request
+
+Use the store itself as the working directory. Put the matching
+`bobr-recipes` checkout there, or link to it as `bobr-recipes`. Create
+`configure.ncl` next to it:
+
+```nickel
+{
+  evaluate = (import "bobr-recipes/configure.ncl") {},
+}
+```
+
+With `bobr-config` and a Bobr binary that accepts `bobr-request-v7` on your
+PATH, run these commands from the store root. Press **F2** in the editor to
+generate the request, then **F10** to exit.
+
+```sh
+bobr-config configure.ncl
+bobr request.json
+```
+
+The editor saves values in `configure.values.toml`. Its working-directory
+value defaults to the current directory and identifies the store. The build
+setting `build.goals` lists package-set attributes in order, and defaults to
+`["gzip_src"]` to fetch one source archive. List the available attributes
+with `bobr-recipes/bin/bobr-list-pkgs.sh`. Bobr puts the new run's logs under
+`logs/latest`. You can reuse the same request for subsequent runs.
+
+The walkthroughs below use the legacy build-profile driver. Follow them with
+a matching pair of Bobr and recipes releases that use request schema `v6`.
+
 ## Build and boot a QEMU system
 
 Create `bobr.ncl` beside `bobr-recipes` with this content:

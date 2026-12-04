@@ -25,6 +25,7 @@ output_dir="$4"
 [ "${target}" = "x86_64-unknown-linux-musl" ] \
   || die "unsupported release target '${target}'"
 machine_pattern="Advanced Micro Devices X86-64"
+request_schema="bobr-request-v7"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 target_dir="${repo_root}/target/${target}/release"
@@ -99,14 +100,14 @@ if [ "${BOBR_BUILD_GIT_DIRTY}" = true ]; then
   expected_provenance="${expected_provenance}-dirty"
 fi
 expected_bobr_version="$(printf \
-  'bobr %s (request bobr-request-v6) (%s)' \
-  "${release_tag#v}" "${expected_provenance}")"
+  'bobr %s (request %s) (%s)' \
+  "${release_tag#v}" "${request_schema}" "${expected_provenance}")"
 [ "${bobr_version}" = "${expected_bobr_version}" ] \
   || die "unexpected bobr version output: ${bobr_version}"
 build_info="$("${root}/bin/bobr" --build-info)"
 expected_build_info="$(printf \
-  '{"version":"%s","request_schema":"bobr-request-v6","provenance":{"git_commit":"%s","git_dirty":%s}}' \
-  "${release_tag#v}" "${BOBR_BUILD_GIT_COMMIT}" "${BOBR_BUILD_GIT_DIRTY}")"
+  '{"version":"%s","request_schema":"%s","provenance":{"git_commit":"%s","git_dirty":%s}}' \
+  "${release_tag#v}" "${request_schema}" "${BOBR_BUILD_GIT_COMMIT}" "${BOBR_BUILD_GIT_DIRTY}")"
 [ "${build_info}" = "${expected_build_info}" ] \
   || die "unexpected bobr build information: ${build_info}"
 protocol_info="$("${root}/bin/bobr-sandbox-launcher" --protocol-info)"
@@ -114,17 +115,12 @@ protocol_info="$("${root}/bin/bobr-sandbox-launcher" --protocol-info)"
   || die "unexpected sandbox launcher protocol info: ${protocol_info}"
 
 smoke="${staging}/smoke"
-# bobr creates none of these itself, so that a mistyped path fails at once.
-# The run directories share the store's filesystem, which it also checks.
-mkdir -p "${smoke}/store" "${smoke}/store/logs/release-smoke" \
-  "${smoke}/store/work/release-smoke"
+# Bobr allocates a run inside this store.
+mkdir -p "${smoke}/store"
 cat >"${smoke}/request.json" <<EOF
 {
-  "schema": "bobr-request-v6",
+  "schema": "${request_schema}",
   "store": "${smoke}/store",
-  "logs": "${smoke}/store/logs/release-smoke",
-  "work": "${smoke}/store/work/release-smoke",
-  "run_id": "release-smoke",
   "quiet": true,
   "goals": ["root"],
   "nodes": {

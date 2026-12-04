@@ -1,6 +1,7 @@
 #![allow(missing_docs)]
 mod support;
 
+use bobr::REQUEST_SCHEMA;
 use bobr_core::{BuildKey, CANONICAL_TIMESTAMP, ObjectHash, ReuseKey};
 use bobr_store::fs_tree::{FsTreeEntry, FsTreeManifest, hash_fs_file_parts};
 use serde_json::json;
@@ -15,29 +16,25 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 use support::{
-    TEST_RUN_ID, make_run_dirs, recipe_node, store_root, tree_file_recipe, write_request,
-    write_request_with_options,
+    recipe_node, store_root, tree_file_recipe, write_request, write_request_with_options,
 };
 use tempfile::{Builder, TempDir, tempdir};
 
 fn run_source_request(
     workspace: &Path,
     working_store: &Path,
-    run_id: &str,
+    case_name: &str,
     object_hash: ObjectHash,
     providers: Vec<serde_json::Value>,
 ) -> Output {
-    let run_root = workspace.join(run_id);
-    let (logs, work) = make_run_dirs(&run_root);
+    let run_root = workspace.join(case_name);
+    fs::create_dir(&run_root).unwrap();
     let request_path = run_root.join("request.json");
     fs::write(
         &request_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": working_store,
-            "logs": logs,
-            "work": work,
-            "run_id": run_id,
             "goals": ["source"],
             "secondaries": { "providers": providers },
             "nodes": {
@@ -152,19 +149,14 @@ fn assert_signal_cancels_run(signal: libc::c_int) {
         let _ = stream.read_to_end(&mut request);
     });
     let workspace = tempdir().unwrap();
-    let (logs, work) = make_run_dirs(workspace.path());
-    let fifo = work.join("cancel");
     let store = store_root(workspace.path());
     fs::create_dir_all(&store).unwrap();
     let request_path = workspace.path().join("cancel.json");
     fs::write(
         &request_path,
         serde_json::to_vec(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": store,
-            "logs": logs,
-            "work": work,
-            "run_id": "signal-cancel",
             "goals": ["source"],
             "nodes": {
                 "source": {
@@ -191,6 +183,10 @@ fn assert_signal_cancels_run(signal: libc::c_int) {
         .unwrap();
     let pid = child.id();
     accepted_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let run_id = fs::read_link(store.join("logs/latest")).unwrap();
+    let logs = store.join("logs").join(&run_id);
+    let work = store.join("work").join(run_id);
+    let fifo = work.join("cancel");
     let fifo_metadata = fs::metadata(&fifo).unwrap();
     assert!(fifo_metadata.file_type().is_fifo());
     assert_eq!(fifo_metadata.permissions().mode() & 0o777, 0o600);
@@ -231,6 +227,51 @@ fn assert_signal_cancels_run(signal: libc::c_int) {
         .collect::<Vec<_>>();
     assert_eq!(source_terminal.len(), 1, "{records:#?}");
     assert_eq!(source_terminal[0]["status"], "cancelled");
+}
+
+#[test]
+fn parallel_invocations_allocate_separate_runs_for_the_same_request() {
+    let workspace = tempdir().unwrap();
+    let store = store_root(workspace.path());
+    let request = workspace.path().join("request.json");
+    write_request(
+        &request,
+        &tree_file_recipe("parallel", "value.txt", "same request", false),
+    );
+    let start = || {
+        Command::new(env!("CARGO_BIN_EXE_bobr"))
+            .arg(&request)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = start();
+    let second = start();
+    let first = first.wait_with_output().unwrap();
+    let second = second.wait_with_output().unwrap();
+    assert!(first.status.success(), "{first:?}");
+    assert!(second.status.success(), "{second:?}");
+    assert_eq!(first.stdout, second.stdout);
+
+    let logs = store.join("logs");
+    let dirs = fs::read_dir(&logs)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_type().unwrap().is_dir())
+        .collect::<Vec<_>>();
+    assert_eq!(dirs.len(), 2);
+    for dir in dirs {
+        assert!(dir.path().join("events.jsonl").is_file());
+        assert!(store.join("work").join(dir.file_name()).is_dir());
+    }
+    let latest = fs::read_link(logs.join("latest")).unwrap();
+    assert!(matches!(
+        latest.components().next(),
+        Some(std::path::Component::Normal(_))
+    ));
+    assert_eq!(latest.components().count(), 1);
+    assert!(logs.join(latest).join("events.jsonl").is_file());
 }
 
 #[test]
@@ -276,11 +317,6 @@ fn cli_reads_request_from_stdin_when_path_is_omitted() {
         &tree_file_recipe("stdin-recipe", "stdin.txt", "hello stdin", false),
     );
     let request_bytes = fs::read(&request_path).unwrap();
-    let fifo = store_root(workspace.path())
-        .join("work")
-        .join(TEST_RUN_ID)
-        .join("cancel");
-
     let output = Command::new(env!("CARGO_BIN_EXE_bobr"))
         .current_dir(workspace.path())
         .stdin(Stdio::piped())
@@ -303,6 +339,9 @@ fn cli_reads_request_from_stdin_when_path_is_omitted() {
         "{stderr}"
     );
     assert!(stderr.contains("subject completed"), "{stderr}");
+    let store = store_root(workspace.path());
+    let run_id = fs::read_link(store.join("logs/latest")).unwrap();
+    let fifo = store.join("work").join(run_id).join("cancel");
     assert!(!fifo.exists(), "{fifo:?} was not removed");
 }
 
@@ -331,8 +370,7 @@ fn cli_accepts_explicit_request_path() {
     );
     let events = fs::read_to_string(
         store_root(workspace.path())
-            .join("logs")
-            .join(TEST_RUN_ID)
+            .join("logs/latest")
             .join("events.jsonl"),
     )
     .unwrap();
@@ -362,46 +400,27 @@ fn cli_accepts_explicit_request_path() {
 fn warm_unified_run_reports_one_cache_hit_without_rebuilding() {
     let workspace = tempdir().unwrap();
     let store = store_root(workspace.path());
-    fs::create_dir_all(&store).unwrap();
-    let recipe = tree_file_recipe("warm", "warm.txt", "warm", false);
+    let request = workspace.path().join("request.json");
+    write_request(
+        &request,
+        &tree_file_recipe("warm", "warm.txt", "warm", false),
+    );
     let mut hashes = Vec::new();
-    for run_id in ["cold", "warm"] {
-        let logs = workspace.path().join("logs").join(run_id);
-        let work = workspace.path().join("work").join(run_id);
-        fs::create_dir_all(&logs).unwrap();
-        fs::create_dir_all(&work).unwrap();
-        let request = workspace.path().join(format!("{run_id}.json"));
-        fs::write(
-            &request,
-            serde_json::to_vec_pretty(&json!({
-                "schema": "bobr-request-v6",
-                "store": &store,
-                "logs": logs,
-                "work": work,
-                "run_id": run_id,
-                "goals": ["root"],
-                "nodes": { "root": recipe.clone() },
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+    let mut run_ids = Vec::new();
+    for _ in 0..2 {
         let output = Command::new(env!("CARGO_BIN_EXE_bobr"))
-            .arg(request)
+            .arg(&request)
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
-        hashes.push(String::from_utf8(output.stdout).unwrap());
+        hashes.push(output.stdout);
+        run_ids.push(fs::read_link(store.join("logs/latest")).unwrap());
     }
     assert_eq!(hashes[0], hashes[1]);
+    assert_ne!(run_ids[0], run_ids[1]);
+    assert!(run_ids.iter().all(|id| id.components().count() == 1));
 
-    let events = fs::read_to_string(
-        workspace
-            .path()
-            .join("logs")
-            .join("warm")
-            .join("events.jsonl"),
-    )
-    .unwrap();
+    let events = fs::read_to_string(store.join("logs/latest/events.jsonl")).unwrap();
     let finished = events
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
@@ -411,7 +430,7 @@ fn warm_unified_run_reports_one_cache_hit_without_rebuilding() {
     assert_eq!(finished["details"]["cache_hit"], 1);
     assert_eq!(finished["details"]["failed"], 0);
     assert!(
-        fs::read_dir(workspace.path().join("work").join("warm"))
+        fs::read_dir(store.join("work").join(&run_ids[1]))
             .unwrap()
             .next()
             .is_none()
@@ -421,18 +440,14 @@ fn warm_unified_run_reports_one_cache_hit_without_rebuilding() {
 #[test]
 fn cli_outputs_multi_goal_results_in_request_order() {
     let workspace = tempdir().unwrap();
-    let (logs, work) = make_run_dirs(workspace.path());
     let store = store_root(workspace.path());
     fs::create_dir_all(&store).unwrap();
     let request_path = workspace.path().join("multi-goal.json");
     fs::write(
         &request_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": store,
-            "logs": logs,
-            "work": work,
-            "run_id": "multi-goal",
             "goals": ["second", "first"],
             "nodes": {
                 "first": tree_file_recipe("first", "first.txt", "same", false),
@@ -466,18 +481,14 @@ fn cli_materializes_source_origin_without_a_fetch_phase() {
     let source_path = workspace.path().join("source.txt");
     fs::write(&source_path, b"unified source\n").unwrap();
     let object_hash = fsobj_hash::hash_path(&source_path).unwrap();
-    let (logs, work) = make_run_dirs(workspace.path());
     let store = store_root(workspace.path());
     fs::create_dir_all(&store).unwrap();
     let request_path = workspace.path().join("source.json");
     fs::write(
         &request_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": store,
-            "logs": logs,
-            "work": work,
-            "run_id": "source-origin",
             "goals": ["source"],
             "nodes": {
                 "source": {
@@ -533,16 +544,12 @@ fn cli_uses_local_mapping_and_hardlink_content_providers() {
     )
     .unwrap();
     let source_path = secondary.object_path(object_hash).unwrap().unwrap();
-    let (logs, work) = make_run_dirs(workspace.path());
     let request_path = workspace.path().join("secondary.json");
     fs::write(
         &request_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": working_root,
-            "logs": &logs,
-            "work": work,
-            "run_id": "secondary",
             "goals": ["source"],
             "secondaries": {
                 "providers": [
@@ -580,7 +587,7 @@ fn cli_uses_local_mapping_and_hardlink_content_providers() {
     let destination_metadata = fs::metadata(&destination).unwrap();
     assert_eq!(source_metadata.dev(), destination_metadata.dev());
     assert_eq!(source_metadata.ino(), destination_metadata.ino());
-    let started = fs::read_to_string(logs.join("events.jsonl"))
+    let started = fs::read_to_string(working_root.join("logs/latest/events.jsonl"))
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
@@ -608,7 +615,7 @@ fn cli_uses_local_mapping_and_hardlink_content_providers() {
             }
         ])
     );
-    let mapping = fs::read_to_string(logs.join("events.jsonl"))
+    let mapping = fs::read_to_string(working_root.join("logs/latest/events.jsonl"))
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
@@ -746,16 +753,12 @@ fn cli_uses_a_copy_content_provider_without_mappings() {
     )
     .unwrap();
     let source_path = repository.object_path(object_hash).unwrap().unwrap();
-    let (logs, work) = make_run_dirs(workspace.path());
     let request_path = workspace.path().join("copy-repository.json");
     fs::write(
         &request_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": working_root,
-            "logs": logs,
-            "work": work,
-            "run_id": "copy-repository",
             "goals": ["source"],
             "secondaries": {
                 "providers": [local_content_provider(
@@ -793,7 +796,7 @@ fn cli_uses_a_copy_content_provider_without_mappings() {
     let destination_metadata = fs::metadata(&destination).unwrap();
     assert_eq!(source_metadata.dev(), destination_metadata.dev());
     assert_ne!(source_metadata.ino(), destination_metadata.ino());
-    let events = fs::read_to_string(logs.join("events.jsonl")).unwrap();
+    let events = fs::read_to_string(working_root.join("logs/latest/events.jsonl")).unwrap();
     let events = events
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
@@ -906,16 +909,12 @@ fn cli_rejects_a_repository_that_aliases_the_working_store() {
     bobr_store::Store::create(&working_root).unwrap();
     let alias = workspace.path().join("working-alias");
     symlink(&working_root, &alias).unwrap();
-    let (logs, work) = make_run_dirs(workspace.path());
     let request_path = workspace.path().join("working-alias.json");
     fs::write(
         &request_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": working_root,
-            "logs": logs,
-            "work": work,
-            "run_id": "working-alias",
             "goals": ["source"],
             "secondaries": {
                 "providers": [local_content_provider("alias", &alias, "hardlink")]
@@ -956,16 +955,12 @@ fn cli_rejects_duplicate_canonical_repository_roots() {
     bobr_store::Store::create(&repository_root).unwrap();
     let alias = workspace.path().join("repository-alias");
     symlink(&repository_root, &alias).unwrap();
-    let (logs, work) = make_run_dirs(workspace.path());
     let request_path = workspace.path().join("duplicate-repository.json");
     fs::write(
         &request_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": working_root,
-            "logs": logs,
-            "work": work,
-            "run_id": "duplicate-repository",
             "goals": ["source"],
             "secondaries": {
                 "providers": [
@@ -1018,16 +1013,12 @@ fn cli_does_not_fetch_remote_provider_for_complete_working_object() {
     .unwrap();
     let key = workspace.path().join("repository-key.der");
     write_test_public_key(&key);
-    let (logs, work) = make_run_dirs(workspace.path());
     let request_path = workspace.path().join("remote-provider.json");
     fs::write(
         &request_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": working_root,
-            "logs": logs,
-            "work": work,
-            "run_id": "remote-provider",
             "goals": ["source"],
             "secondaries": {
                 "repository_cache": workspace.path().join("repository-cache"),
@@ -1064,7 +1055,7 @@ fn cli_does_not_fetch_remote_provider_for_complete_working_object() {
         String::from_utf8(output.stdout).unwrap().trim(),
         object_hash.to_string()
     );
-    let started = fs::read_to_string(logs.join("events.jsonl"))
+    let started = fs::read_to_string(working_root.join("logs/latest/events.jsonl"))
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
@@ -1087,18 +1078,14 @@ fn cli_does_not_fetch_remote_provider_for_complete_working_object() {
 #[test]
 fn ordinary_goal_failure_is_not_reported_as_cancellation() {
     let workspace = tempdir().unwrap();
-    let (logs, work) = make_run_dirs(workspace.path());
     let store = store_root(workspace.path());
     fs::create_dir_all(&store).unwrap();
     let request_path = workspace.path().join("missing-source.json");
     fs::write(
         &request_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": store,
-            "logs": logs,
-            "work": work,
-            "run_id": "missing-source",
             "goals": ["source"],
             "nodes": {
                 "source": {
@@ -1158,7 +1145,7 @@ fn cli_reports_missing_store_option() {
     fs::write(
         &request_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "goals": ["root"],
             "nodes": {
                 "root": tree_file_recipe("missing-store-option", "missing.txt", "hello", false)
@@ -1255,18 +1242,14 @@ fn cli_reports_invalid_request() {
 #[test]
 fn cli_reports_invalid_generic_input_shape() {
     let workspace = tempdir().unwrap();
-    let (logs, work) = make_run_dirs(workspace.path());
     let request_path = workspace.path().join("broken-shape.json");
     let store = store_root(workspace.path());
     fs::create_dir_all(&store).unwrap();
     fs::write(
         &request_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": store.to_string_lossy(),
-            "logs": logs.to_string_lossy(),
-            "work": work.to_string_lossy(),
-            "run_id": "test-run",
             "goals": ["root"],
             "nodes": {
                 "root": {
@@ -1298,16 +1281,12 @@ fn cli_reports_invalid_generic_input_shape() {
 #[test]
 fn cli_reports_relative_store_path() {
     let workspace = tempdir().unwrap();
-    let (logs, work) = make_run_dirs(workspace.path());
     let request_path = workspace.path().join("relative-store.json");
     fs::write(
         &request_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": "relative/store",
-            "logs": logs.to_string_lossy(),
-            "work": work.to_string_lossy(),
-            "run_id": "test-run",
             "goals": ["root"],
             "nodes": {
                 "root": {
@@ -1349,18 +1328,14 @@ fn cli_reports_relative_store_path() {
 #[test]
 fn cli_reports_unexpected_local_path() {
     let workspace = tempdir().unwrap();
-    let (logs, work) = make_run_dirs(workspace.path());
     let request_path = workspace.path().join("unexpected-local.json");
     let store = store_root(workspace.path());
     fs::create_dir_all(&store).unwrap();
     fs::write(
         &request_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": store.to_string_lossy(),
-            "logs": logs.to_string_lossy(),
-            "work": work.to_string_lossy(),
-            "run_id": "test-run",
             "goals": ["root"],
             "local": "relative/local",
             "nodes": {
@@ -1393,18 +1368,14 @@ fn cli_reports_unexpected_local_path() {
 #[test]
 fn cli_reports_relative_source_path() {
     let workspace = tempdir().unwrap();
-    let (logs, work) = make_run_dirs(workspace.path());
     let request_path = workspace.path().join("relative-source-path.json");
     let store = store_root(workspace.path());
     fs::create_dir_all(&store).unwrap();
     fs::write(
         &request_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": store.to_string_lossy(),
-            "logs": logs.to_string_lossy(),
-            "work": work.to_string_lossy(),
-            "run_id": "test-run",
             "goals": ["root"],
             "nodes": {
                 "root": {
@@ -1440,17 +1411,13 @@ fn cli_reports_relative_source_path() {
 #[test]
 fn cli_reports_missing_store_directory() {
     let workspace = tempdir().unwrap();
-    let (logs, work) = make_run_dirs(workspace.path());
     let request_path = workspace.path().join("missing-store.json");
     let missing_store = workspace.path().join("missing-store");
     fs::write(
         &request_path,
         serde_json::to_vec_pretty(&json!({
-            "schema": "bobr-request-v6",
+            "schema": REQUEST_SCHEMA,
             "store": missing_store.to_string_lossy(),
-            "logs": logs.to_string_lossy(),
-            "work": work.to_string_lossy(),
-            "run_id": "test-run",
             "goals": ["root"],
             "nodes": {
                 "root": {

@@ -20,5 +20,5 @@ mod request;
 
 pub use build_info::{BuildInfo, BuildInfoError, GitProvenance};
 pub use error::ExecutionError;
-pub use realize::{GoalResult, realize};
+pub use realize::{GoalResult, PreparedBuild, realize};
 pub use request::{REQUEST_SCHEMA, Request};

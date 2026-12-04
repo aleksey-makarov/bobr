@@ -10,7 +10,7 @@ use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use bobr::{BuildInfo, Request, realize};
+use bobr::{BuildInfo, PreparedBuild, Request, realize};
 use bobr_core::CancellationToken;
 
 type MResult<T> = Result<T, BobrError>;
@@ -116,7 +116,8 @@ fn runtime_worker_exit_code(result: bobr_runtime::runtime::RuntimeResult<()>) ->
 fn build(request_file: Option<PathBuf>) -> MResult<()> {
     let request_bytes = read_request_bytes(request_file.as_ref())?;
     let request = Request::parse_json(&request_bytes).map_err(map_execution_error)?;
-    let cancellation = CancellationToken::new_in(request.work_dir()).map_err(|error| {
+    let build = PreparedBuild::new(request).map_err(map_execution_error)?;
+    let cancellation = CancellationToken::new_in(build.run().work_dir()).map_err(|error| {
         BobrError::BuildFailed(format!("failed to initialize cancellation: {error}"))
     })?;
     let _signal_guard = signal::install_handlers(cancellation.clone());
@@ -128,7 +129,7 @@ fn build(request_file: Option<PathBuf>) -> MResult<()> {
             BobrError::BuildFailed(format!("failed to start Tokio runtime: {error}"))
         })?;
     let goals = runtime
-        .block_on(realize(request, cancellation))
+        .block_on(realize(build, cancellation))
         .map_err(map_execution_error)?;
     if goals.len() == 1 {
         println!("{}", goals[0].object_hash);

@@ -184,24 +184,22 @@ The filesystem layout mirrors the identity model:
     <name> -> ../fs-trees/<manifest-object-hash>
 ```
 
-A run's log and work directories are **not** part of this layout: the request
-names them, and the caller creates them (see [Request](./REQUEST.md)). By
-convention they live under the store — `<store>/logs/<run-id>` and
-`<store>/work/<run-id>`, which is what `bobr-build.sh` does by default — and the
-work directory has to be on the store's filesystem, since build output is
-published out of it by renaming and hardlinking. Their contents are:
+Bobr creates a fresh pair of run directories under the store for each
+[request](./REQUEST.md) invocation. The work directory has to be on the store's
+filesystem for publishing by renaming and hardlinking. Their contents are:
 
 ```text
-<logs>/
-  context.json
-  recipe-catalog.json
-  events.jsonl
-  index.jsonl
-  <00000000>-<tag>[-<name>]/
-    meta.json
-    raw/
-<work>/
-  <00000000>-<tag>[-<name>]/
+logs/
+  latest -> <run-id>
+  <run-id>/
+    events.jsonl
+    index.jsonl
+    <00000000>-<tag>[-<name>]/
+      meta.json
+      raw/
+work/
+  <run-id>/
+    <00000000>-<tag>[-<name>]/
 ```
 
 - `objects/` holds payloads addressed by `object_hash`.
@@ -301,25 +299,12 @@ Each run writes:
 - per-subject metadata and raw logs under
   `<logs>/<00000000>-<tag>[-<name>]/`
 
-When the standard `bobr-recipes/bin/bobr-build.sh` driver starts the run, it
-also writes two inspection sidecars at the run-log root:
+Older stores may also contain `context.json` and `recipe-catalog.json` from the
+legacy build driver.
 
-- `context.json` records the ordered goal recipe names, run outcome,
-  `bobr --build-info`, and the
-  recipes checkout commit and dirty state when Git provenance is available;
-- `recipe-catalog.json` contains only the reachable recipe names and builder
-  tags needed by store-inspection tools. It deliberately omits builder configs,
-  origins, provider configuration, and credentials.
-
-The driver creates no sidecars for a dry run. It records `running` before
-invoking Bobr and atomically replaces that state with `success` or `failed`
-after Bobr returns, so an interrupted process leaves an identifiable incomplete
-run. These files are diagnostic metadata, not inputs to cache lookup or object
-identity.
-
-The run id comes from the request; `bobr-build.sh` derives it from the local
-`<YYMMDDhhmmss>` timestamp and appends `.1`, `.2`, and so on when a directory of
-that name is already taken. A subject with an allocated workspace receives a
+Bobr derives the run ID from the UTC timestamp `<YYMMDDhhmmss>` and appends
+`.001`, `.002`, and so on when a name is taken. It updates `logs/latest` after
+allocating both directories. A subject with an allocated workspace receives a
 serial number for its log directory name. The serial is an internal allocation
 detail; the full original tag, recipe name, subject key, and workspace paths are
 stored in that subject's

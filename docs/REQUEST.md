@@ -11,11 +11,8 @@ The request is a single JSON object:
 
 ```json
 {
-  "schema": "bobr-request-v6",
+  "schema": "bobr-request-v7",
   "store": "/abs/path/to/store",
-  "logs": "/abs/path/to/logs/260803120000",
-  "work": "/abs/path/to/work/260803120000",
-  "run_id": "260803120000",
   "quiet": false,
   "jobs": 8,
   "progress": { "mode": "auto" },
@@ -35,21 +32,13 @@ The request is a single JSON object:
 }
 ```
 
-- `schema` — format version; must be `"bobr-request-v6"`. `bobr --build-info`
+- `schema` — format version; must be `"bobr-request-v7"`. `bobr --build-info`
   reports the schema this build accepts in machine-readable form, so a recipe
   layer can check compatibility before building rather than finding out from
   the parse error; `bobr --version` shows the same schema together with
   human-readable build provenance
 - `store` — the store root for this request: an absolute path to an existing
   directory (see [Store](./STORE.md))
-- `logs` — this run's log directory: an absolute path to an existing directory,
-  which `bobr` fills with the run log and one subdirectory per subject (see
-  [Build logging](./LOGGING.md))
-- `work` — this run's work directory: an absolute path to an existing directory,
-  which `bobr` fills with one scratch directory per subject
-- `run_id` — the run identifier recorded in each subject's `meta.json`. It
-  must start with an ASCII letter or digit and
-  may contain only ASCII letters, digits, `.`, `_`, and `-`, up to 64 characters
 - `quiet` — optional bool; suppress the live progress log
 - `jobs` — optional positive integer; limit on parallel builder execution
 - `progress` — optional terminal presentation policy; defaults to
@@ -65,17 +54,16 @@ The request is a single JSON object:
   its order determines the order of multi-goal results, not execution order
 - `nodes` — the recipe DAG
 
-`bobr` neither names the run nor creates its two directories: the caller does
-both, which is also what keeps two runs from writing into one another. `bobr`
-writes into what it is given, and refuses to share it: the run's `events.jsonl`
-is created exclusively, so a second run pointed at a log directory already in use
-(or left by an earlier run) fails immediately instead of interleaving with it.
+Each invocation of a request gets a fresh run ID. Bobr allocates
+`<store>/logs/<run-id>` and `<store>/work/<run-id>` exclusively and then
+atomically updates the relative symlink `<store>/logs/latest` to that run.
+The same request can be used again, including in parallel. The symlink is
+shared across invocations. See [Build logging](./LOGGING.md).
 
 The **work directory must be on the same filesystem as the store**. Builders
 stage their output there, and the store publishes it by renaming it into
 `objects/` and hardlinking its files into `fs-files/`; neither crosses a
-filesystem boundary. `bobr` checks this before building rather than failing on
-the first import. The log directory has no such constraint.
+filesystem boundary. Bobr checks this before building.
 
 The recipe DAG is a JSON object: each member's value is a recipe. Inputs refer
 to other members by node id. Only nodes reachable from `goals` are planned;

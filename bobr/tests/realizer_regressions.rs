@@ -1,7 +1,7 @@
 #![allow(missing_docs)]
 mod support;
 
-use bobr::{ExecutionError, Request, realize};
+use bobr::{ExecutionError, PreparedBuild, realize};
 use bobr_core::{CancellationToken, ObjectHash};
 use bobr_store::{Store, load_build_object_hash};
 use serde_json::json;
@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 use support::{
-    base_image_recipe, build_key_for_object, group_recipe, recipe_node, remove_build_ref,
-    spawn_test_oci_registry, store_root, tree_file_recipe, with_fresh_run, write_request,
+    base_image_recipe, build_key_for_object, group_recipe, parse_quiet_request, recipe_node,
+    remove_build_ref, spawn_test_oci_registry, store_root, tree_file_recipe, write_request,
 };
 use tempfile::{TempDir, tempdir};
 
@@ -23,21 +23,15 @@ fn request_path(environment: &TempDir, recipe: &serde_json::Value) -> PathBuf {
     path
 }
 
-fn parse_fresh(path: &Path) -> Request {
-    let bytes = fs::read(path).unwrap();
-    Request::parse_json(&with_fresh_run(&bytes)).unwrap()
-}
-
 fn run_realizer(path: &Path) -> Result<ObjectHash, ExecutionError> {
+    let request = parse_quiet_request(&fs::read(path).unwrap())?;
+    let build = PreparedBuild::new(request)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap();
     runtime
-        .block_on(realize(
-            parse_fresh(path),
-            CancellationToken::new().unwrap(),
-        ))
+        .block_on(realize(build, CancellationToken::new().unwrap()))
         .map(|goals| goals[0].object_hash)
 }
 

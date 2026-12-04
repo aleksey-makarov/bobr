@@ -62,21 +62,20 @@ After editing local sources in the recipes checkout, refresh their adjacent
 bobr-recipes/bin/bobr-update-fsobj-hashes.sh
 ```
 
-`bobr-build.sh` checks existing locks in that checkout; it does not rewrite
-them or check external user sources automatically. Validate a profile and
-lower its request without building:
+Use `bobr-recipes/bin/bobr-update-fsobj-hashes.sh --check` to verify the locks.
+To lower a `v7` request without building, save a configuration in the
+editor as described in
+[Configure a request](./GETTING_STARTED.md#configure-a-request). With standalone
+Nickel you can generate the same output with `bobr-config.sh`:
 
 ```sh
-bobr-recipes/bin/bobr-build.sh --dry-run /path/to/profile.ncl
+/path/to/bobr/bobr-config/bobr-config.sh configure.ncl
 ```
-
-For profile and target selection, see
-[Getting Started](./GETTING_STARTED.md#build-a-specific-target).
 
 ## Acceptance builds
 
-For a cold `world` build, create an empty store and set the profile's `store`
-to that path. Disable mappings on every secondary provider, or use
+For a cold `world` build with the legacy `v6` driver, create an empty store
+and set the profile's `store` to that path. Disable mappings on every secondary provider, or use
 `secondaries.providers = []`; an empty working store alone does not prevent
 prebuilt mapping hits. Content-only local or remote providers are allowed.
 Leave `output_repository` unset unless publication is intended.

@@ -12,7 +12,7 @@ use bobr_repo::{
 use bobr_runtime::runtime_provider::{RuntimeProvider, runtime_provider_for_current_process};
 use bobr_source::build_executor::BuildExecutor;
 use bobr_source::dynamic_realizer::DynamicRealizer;
-use bobr_source::graph::{GraphPlanError, GraphPlanErrorKind, plan_graph};
+use bobr_source::graph::{GraphPlanError, GraphPlanErrorKind, PlannedGraph, plan_graph};
 use bobr_source::{
     LocalBackendRegistry, LocalContentProvider, LocalIoScheduler, LocalMappingProvider,
     NamedContentProvider, NamedMappingProvider, NetworkEvent, NetworkEventKind, NetworkEventSink,
@@ -29,8 +29,6 @@ use bobr_store::{
 use serde::Serialize;
 use serde_json::json;
 use std::collections::HashMap;
-use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 use std::thread;
 
@@ -43,27 +41,56 @@ pub struct GoalResult {
     pub object_hash: ObjectHash,
 }
 
-/// Executes the unified multi-goal request through [`DynamicRealizer`].
-pub async fn realize(
+/// A planned request with its own directories and an open store.
+#[derive(Debug)]
+pub struct PreparedBuild {
     request: Request,
+    graph: Arc<PlannedGraph>,
+    store: Store,
+    run: Arc<Run>,
+}
+
+impl PreparedBuild {
+    /// Validates the graph, initializes the store, and allocates a fresh run.
+    pub fn new(request: Request) -> Result<Self, ExecutionError> {
+        let graph = Arc::new(plan_graph(&request.nodes, &request.goals).map_err(map_graph_error)?);
+        let store = Store::create(&request.store).map_err(map_store_error)?;
+        let run = Arc::new(Run::allocate(store.root())?);
+        Ok(Self {
+            request,
+            graph,
+            store,
+            run,
+        })
+    }
+
+    /// Returns the run, including the directory for the cancellation FIFO.
+    pub fn run(&self) -> &Run {
+        &self.run
+    }
+}
+
+/// Executes the prepared multi-goal build through [`DynamicRealizer`].
+pub async fn realize(
+    build: PreparedBuild,
     cancellation: CancellationToken,
 ) -> Result<Vec<GoalResult>, ExecutionError> {
+    let PreparedBuild {
+        request,
+        graph,
+        store,
+        run,
+    } = build;
     let Request {
-        store: store_path,
-        logs,
-        work,
-        run_id,
         quiet,
         jobs,
         progress,
         limits,
         secondaries,
         goals,
-        nodes,
         ..
     } = request;
     let jobs = jobs.unwrap_or_else(default_jobs);
-    let graph = Arc::new(plan_graph(&nodes, &goals).map_err(map_graph_error)?);
     let reachable = graph.nodes().len();
     let reachable_sources = graph
         .nodes()
@@ -71,9 +98,6 @@ pub async fn realize(
         .filter(|node| node.as_source().is_some())
         .count();
     let reachable_builders = reachable - reachable_sources;
-    let store = Store::create(&store_path).map_err(map_store_error)?;
-    let run = Arc::new(Run::new(run_id, &logs, &work)?);
-    check_same_filesystem(&store, &run)?;
     let logger = Arc::new(
         BuildRunLogger::new_with_progress(
             run.logs_dir(),
@@ -201,23 +225,6 @@ fn default_jobs() -> usize {
     thread::available_parallelism()
         .map(usize::from)
         .unwrap_or(1)
-}
-
-fn check_same_filesystem(store: &Store, run: &Run) -> Result<(), ExecutionError> {
-    let store_dev = fs::metadata(store.root())
-        .map_err(|error| ExecutionError::Store(error.to_string()))?
-        .dev();
-    let work_dev = fs::metadata(run.work_dir())
-        .map_err(|error| ExecutionError::Run(error.to_string()))?
-        .dev();
-    if store_dev != work_dev {
-        return Err(ExecutionError::InvalidRequest(format!(
-            "work directory '{}' must be on the same filesystem as store '{}'",
-            run.work_dir().display(),
-            store.root().display()
-        )));
-    }
-    Ok(())
 }
 
 struct OpenedProvider {
@@ -757,6 +764,7 @@ mod tests {
     use bobr_repo::FetchPurpose;
     use bobr_source::NetworkEventKind;
     use serde_json::Value;
+    use std::fs;
     use std::str::FromStr;
     use std::time::Duration;
     use tempfile::tempdir;

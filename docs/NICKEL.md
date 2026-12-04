@@ -45,13 +45,20 @@ fun pkgs =>
   { include [libffi_src, libffi] }
 ```
 
-`request.ncl` ties it together: given the paths of one run, the final package
-set, and an ordered non-empty array of recipe goals, it lowers their shared DAG
-to a full [request](./REQUEST.md). Callers rarely invoke it directly —
-`bin/bobr-build.sh` does, reading everything but the run's own identity from a
-**build profile** (`bobr.ncl`, shaped by
-`profiles/contracts.ncl`). A normal profile imports the maintained
-`profiles/bobr-user.ncl` preset instead of copying a template.
+`request.ncl` takes the store and recipes paths, the final package set, and
+an ordered non-empty array of goal recipe values. It lowers their shared DAG
+to a [request](./REQUEST.md). Bobr allocates a run when it executes the request.
+
+`configure.ncl` applies that function to the package-set attributes selected
+in `build.goals`. The project entry applies its first argument, currently
+`{}`, to obtain the `evaluate` function for `bobr-config`. See
+[Configure a request](./GETTING_STARTED.md#configure-a-request).
+
+## Legacy build profiles
+
+The `v6` driver `bobr-build.sh` reads a **build profile** (`bobr.ncl`, shaped
+by `profiles/contracts.ncl`). A profile typically imports the
+`profiles/bobr-user.ncl` preset.
 
 The profile is itself the Nickel program that constructs the package set and
 selects its goals:
@@ -154,8 +161,8 @@ refresh it from the recipes checkout:
 bin/bobr-update-fsobj-hashes.sh pkgs/foo/fix.patch
 ```
 
-`bobr-build.sh` checks existing hash locks inside the recipes checkout before
-lowering; it does not update them or check sources outside that checkout. For
+Use `bin/bobr-update-fsobj-hashes.sh --check` to verify existing hash locks
+inside the recipes checkout before generating a request after local edits. For
 external sources, update the declared hash yourself after changes. An object
 already cached under the declared hash can be reused without rereading its
 origin. See [Compile a local program](./GETTING_STARTED.md#compile-a-local-program)
