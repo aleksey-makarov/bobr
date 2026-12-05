@@ -22,12 +22,14 @@ bash bobr-install.sh
 rm bobr-install.sh
 ```
 
-The installer downloads the latest x86-64 Linux release, verifies its entry in
-the release's `SHA256SUMS`, validates all four commands and their build
-provenance, and only then replaces the installed files. By default it installs
-static `bobr`, `bobr-repo`, `bobr-fsobj-hash`, and
-`bobr-sandbox-launcher` binaries into `~/.local/bin`. It neither invokes
-`sudo` nor edits shell startup files.
+The installer on `bobr.build` downloads the x86-64 Linux archive for its
+published release tag. It verifies the archive against that release's
+`SHA256SUMS` and checks the commands before replacing installed files.
+Releases with `bobr-config` install five static binaries into `~/.local/bin`
+and keep the README and license texts in `~/.local/share/doc/bobr/`.
+The installed README links to `docs/THIRD_PARTY.md`, with license texts in
+`docs/third-party-licenses/`.
+The installer neither invokes `sudo` nor edits shell startup files.
 
 Use `--bin-dir` for one invocation, or `BOBR_INSTALL_DIR` for the environment:
 
@@ -36,18 +38,23 @@ bash bobr-install.sh --bin-dir /path/to/bin
 BOBR_INSTALL_DIR=/path/to/bin bash bobr-install.sh
 ```
 
-There is no installation database. To uninstall the default installation,
-remove exactly the four installed commands:
+With either override, releases with `bobr-config` keep the README and
+licenses in the `bobr-doc/` subdirectory of the selected directory.
+
+Uninstall by removing the installed commands and their documentation.
+For a default installation, use the paths below.
 
 ```sh
-rm -- \
+rm -f -- \
   "${HOME}/.local/bin/bobr" \
+  "${HOME}/.local/bin/bobr-config" \
   "${HOME}/.local/bin/bobr-repo" \
   "${HOME}/.local/bin/bobr-fsobj-hash" \
   "${HOME}/.local/bin/bobr-sandbox-launcher"
+rm -rf -- "${HOME}/.local/share/doc/bobr"
 ```
 
-For a custom destination, use that directory instead.
+For a custom destination, use that directory and its `bobr-doc/` subdirectory.
 
 ## Build requirements
 

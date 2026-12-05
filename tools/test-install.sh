@@ -47,6 +47,11 @@ cat >"${fixture_root}/bin/bobr-repo" <<'EOF'
 [ "${1:-}" = --version ] || exit 2
 echo 'bobr-repo 9.8.7'
 EOF
+cat >"${fixture_root}/bin/bobr-config" <<'EOF'
+#!/bin/sh
+[ "${1:-}" = --help ] || exit 2
+echo 'fixture configurator help'
+EOF
 cat >"${fixture_root}/bin/bobr-fsobj-hash" <<'EOF'
 #!/bin/sh
 [ "${1:-}" = --help ] || exit 2
@@ -58,6 +63,14 @@ cat >"${fixture_root}/bin/bobr-sandbox-launcher" <<'EOF'
 echo '{"name":"bobr-sandbox-launcher","protocol_version":7}'
 EOF
 chmod 755 "${fixture_root}/bin/"*
+documents=(
+  README.md LICENSE-APACHE LICENSE-MIT docs/THIRD_PARTY.md
+  docs/third-party-licenses/LICENSE-{GPL-3.0,LGPL-3.0,MPL-2.0}
+)
+mkdir -p "${fixture_root}/docs/third-party-licenses"
+for document in "${documents[@]}"; do
+  printf 'fixture %s\n' "${document}" >"${fixture_root}/${document}"
+done
 tar -C "${test_root}/fixture" -cJf "${fixture}/${archive_name}" \
   "${archive_root}"
 archive_checksum="$(sha256sum "${fixture}/${archive_name}")"
@@ -159,7 +172,14 @@ run_installer() {
     "${tool_bin}/bash" "${installer}" "${@:2}"
 }
 
-commands=(bobr bobr-repo bobr-fsobj-hash bobr-sandbox-launcher)
+commands=(bobr bobr-config bobr-repo bobr-fsobj-hash bobr-sandbox-launcher)
+assert_documents() {
+  local directory="$1" document
+  for document in "${documents[@]}"; do
+    cmp -s "${fixture_root}/${document}" "${directory}/${document}" \
+      || die "successful install omitted or changed ${directory}/${document}"
+  done
+}
 home="${test_root}/home"
 mkdir -p "${home}/.local/bin"
 for command in "${commands[@]}"; do
@@ -175,6 +195,8 @@ for command in "${commands[@]}"; do
   [ "$(cat "${home}/.local/bin/${command}")" != "old-${command}" ] \
     || die "successful install did not replace ${command}"
 done
+"${home}/.local/bin/bobr-config" --help >/dev/null
+assert_documents "${home}/.local/share/doc/bobr"
 [ "$(cat "${home}/.local/bin/bobr-fetch")" = legacy-fetch ] \
   || die "installer changed legacy bobr-fetch"
 [ "$(cat "${home}/.local/bin/fsobj-hash")" = legacy-hash ] \
@@ -189,6 +211,7 @@ env_bin="${test_root}/env-bin"
   "${tool_bin}/bash" "${installer}" \
   >"${test_root}/environment.stdout" 2>"${test_root}/environment.stderr"
 [ -x "${env_bin}/bobr" ] || die "BOBR_INSTALL_DIR was not used"
+assert_documents "${env_bin}/bobr-doc"
 
 precedence_env_bin="${test_root}/precedence-env-bin"
 flag_bin="${test_root}/flag-bin"
@@ -200,6 +223,7 @@ flag_bin="${test_root}/flag-bin"
   "${tool_bin}/bash" "${installer}" --bin-dir "${flag_bin}" \
   >"${test_root}/precedence.stdout" 2>"${test_root}/precedence.stderr"
 [ -x "${flag_bin}/bobr" ] || die "--bin-dir was not used"
+assert_documents "${flag_bin}/bobr-doc"
 [ ! -e "${precedence_env_bin}" ] \
   || die "BOBR_INSTALL_DIR overrode --bin-dir"
 
@@ -235,7 +259,8 @@ fi
   || die "missing-tool error is not precise"
 
 failure_bin="${test_root}/failure-bin"
-mkdir "${failure_bin}"
+mkdir -p "${failure_bin}/bobr-doc"
+printf 'old README\n' >"${failure_bin}/bobr-doc/README.md"
 for command in "${commands[@]}"; do
   printf 'old-%s\n' "${command}" >"${failure_bin}/${command}"
 done
@@ -245,6 +270,8 @@ assert_old_install() {
     [ "$(cat "${failure_bin}/${command}")" = "old-${command}" ] \
       || die "failed install changed ${command}"
   done
+  [ "$(cat "${failure_bin}/bobr-doc/README.md")" = 'old README' ] \
+    || die "failed install changed the README"
 }
 
 if "${env_command}" -i \
@@ -281,18 +308,20 @@ if "${env_command}" -i \
 fi
 assert_old_install
 
-if "${env_command}" -i \
-  HOME="${home}" \
-  PATH="${tool_bin}" \
-  BOBR_TEST_FIXTURE="${fixture}" \
-  BOBR_TEST_INSTALL_FAILURE=bobr-repo \
-  "${tool_bin}/bash" "${installer}" --bin-dir "${failure_bin}" \
-  >"${test_root}/install.stdout" 2>"${test_root}/install.stderr"; then
-  die "installer ignored a staging failure"
-fi
-assert_old_install
+for failed_file in bobr-repo README.md; do
+  if "${env_command}" -i \
+    HOME="${home}" \
+    PATH="${tool_bin}" \
+    BOBR_TEST_FIXTURE="${fixture}" \
+    BOBR_TEST_INSTALL_FAILURE="${failed_file}" \
+    "${tool_bin}/bash" "${installer}" --bin-dir "${failure_bin}" \
+    >"${test_root}/install.stdout" 2>"${test_root}/install.stderr"; then
+    die "installer ignored a staging failure for ${failed_file}"
+  fi
+  assert_old_install
+done
 
-for path in "${failure_bin}"/.bobr-install.*; do
+for path in "${failure_bin}"/.bobr-install.* "${failure_bin}"/bobr-doc/.bobr-install.*; do
   [ ! -e "${path}" ] \
     || die "failed install left staging files in the destination"
 done

@@ -1,3 +1,6 @@
+<!-- Resolve the link in the included README within the book. -->
+[bobr-config-third-party]: ./THIRD_PARTY.md
+
 {{#include ../README.md}}
 
 ## Documentation
@@ -64,5 +67,8 @@
    Demand-driven DAG realization, exact and reuse resolution, Source
     acquisition, builder execution, concurrency limits, and cancellation.
 
-15. [TODO](./TODO.md)
+15. [Third-party code in bobr-config](./THIRD_PARTY.md)
+   Dependency licenses, source archives, and instructions for rebuilding the editor.
+
+16. [TODO](./TODO.md)
    Major planned improvements.

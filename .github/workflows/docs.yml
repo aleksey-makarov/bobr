@@ -7,7 +7,6 @@ on:
       - 'README.md'
       - 'docs/**'
       - 'book.toml'
-      - 'install.sh'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -36,8 +35,20 @@ jobs:
       - name: Build book
         run: mdbook build
 
-      - name: Add installer
-        run: install -m 0644 install.sh book/install.sh
+      # Advance this tag after the release archive and SHA256SUMS are public.
+      - name: Add installer from the published release
+        env:
+          BOBR_INSTALLER_TAG: v0.1.13
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "refs/tags/${BOBR_INSTALLER_TAG}"
+          release_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${BOBR_INSTALLER_TAG}"
+          git show FETCH_HEAD:install.sh | awk -v url="${release_url}" '
+            /^release_url=/ { $0 = "release_url=\"" url "\""; replaced++ }
+            { print }
+            END { exit replaced != 1 }
+          ' > book/install.sh
+          bash -n book/install.sh
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

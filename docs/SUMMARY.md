@@ -22,4 +22,5 @@
 - [fs-tree Manifest](FS_TREE_MANIFEST.md)
 - [Development](DEVELOPMENT.md)
 - [Scheduler](SCHEDULER.md)
+- [Third-party code in bobr-config](THIRD_PARTY.md)
 - [TODO](TODO.md)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Install the latest Bobr release for this machine.
+# Install a Bobr release for this machine.
 #
 # Usage:
 #   install.sh [--bin-dir DIR]
@@ -19,7 +19,7 @@ die() {
 
 usage() {
   printf '%s\n' \
-    'Install the latest Bobr release for this machine.' \
+    'Install a Bobr release for this machine.' \
     '' \
     'Usage:' \
     '  install.sh [--bin-dir DIR]' \
@@ -62,6 +62,7 @@ case "$(uname -m)" in
   *) die "unsupported architecture: $(uname -m)" ;;
 esac
 
+doc_dir=
 if [ -z "${requested_bin_dir}" ]; then
   if [ -n "${BOBR_INSTALL_DIR:-}" ]; then
     requested_bin_dir="${BOBR_INSTALL_DIR}"
@@ -69,6 +70,7 @@ if [ -z "${requested_bin_dir}" ]; then
     [ -n "${HOME:-}" ] \
       || die "HOME is not set; use BOBR_INSTALL_DIR or --bin-dir"
     requested_bin_dir="${HOME}/.local/bin"
+    doc_dir="${HOME}/.local/share/doc/bobr"
   fi
 fi
 
@@ -77,15 +79,20 @@ case "${requested_bin_dir}" in
   /*) ;;
   *) requested_bin_dir="${invocation_dir}/${requested_bin_dir}" ;;
 esac
+doc_dir="${doc_dir:-${requested_bin_dir}/bobr-doc}"
 
 release_url="https://github.com/aleksey-makarov/bobr/releases/latest/download"
 archive_name="bobr-${target}.tar.xz"
 work_dir="$(mktemp -d)"
 install_stage=
+doc_stage=
 cleanup() {
   rm -rf -- "${work_dir}"
   if [ -n "${install_stage}" ]; then
     rm -rf -- "${install_stage}"
+  fi
+  if [ -n "${doc_stage}" ]; then
+    rm -rf -- "${doc_stage}"
   fi
 }
 trap cleanup EXIT
@@ -103,7 +110,7 @@ download() {
     "${release_url}/${name}"
 }
 
-echo "downloading the latest Bobr release for ${target}" >&2
+echo "downloading Bobr for ${target} from ${release_url}" >&2
 download "${archive_name}"
 download SHA256SUMS
 
@@ -170,13 +177,21 @@ extract_dir="${work_dir}/extract"
 mkdir "${extract_dir}"
 tar --no-same-owner -xJf "${work_dir}/${archive_name}" -C "${extract_dir}" \
   || die "failed to extract ${archive_name}"
-staged_bin="${extract_dir}/${archive_root}/bin"
-commands=(bobr bobr-repo bobr-fsobj-hash bobr-sandbox-launcher)
+staged_root="${extract_dir}/${archive_root}"
+staged_bin="${staged_root}/bin"
+commands=(bobr bobr-config bobr-repo bobr-fsobj-hash bobr-sandbox-launcher)
+documents=(
+  README.md LICENSE-APACHE LICENSE-MIT docs/THIRD_PARTY.md
+  docs/third-party-licenses/LICENSE-{GPL-3.0,LGPL-3.0,MPL-2.0}
+)
 for command in "${commands[@]}"; do
   [ -f "${staged_bin}/${command}" ] \
     || die "archive is missing bin/${command}"
   [ -x "${staged_bin}/${command}" ] \
     || die "archive contains a non-executable bin/${command}"
+done
+for document in "${documents[@]}"; do
+  [ -f "${staged_root}/${document}" ] || die "archive is missing ${document}"
 done
 
 build_info="$("${staged_bin}/bobr" --build-info)" \
@@ -200,29 +215,40 @@ expected_version="bobr ${version} (request bobr-request-v7) (${git_commit})"
   || die "staged bobr-repo reports an unexpected version"
 "${staged_bin}/bobr-fsobj-hash" --help >/dev/null \
   || die "staged bobr-fsobj-hash failed its smoke check"
+"${staged_bin}/bobr-config" --help >/dev/null \
+  || die "staged bobr-config failed its smoke check"
 launcher_protocol="$("${staged_bin}/bobr-sandbox-launcher" --protocol-info)" \
   || die "staged sandbox launcher failed to report its protocol"
 [ "${launcher_protocol}" = \
     '{"name":"bobr-sandbox-launcher","protocol_version":7}' ] \
   || die "staged sandbox launcher reports an unexpected protocol"
 
-# Nothing above this point changes the destination. Stage all four files on
-# the destination filesystem before beginning the sequence of atomic renames.
-mkdir -p "${requested_bin_dir}"
+# Stage everything on its destination filesystem before replacing any files.
+mkdir -p "${requested_bin_dir}" "${doc_dir}/docs/third-party-licenses"
 bin_dir="$(cd "${requested_bin_dir}" && pwd -P)"
 install_stage="$(mktemp -d "${bin_dir}/.bobr-install.XXXXXX")"
+doc_stage="$(mktemp -d "${doc_dir}/.bobr-install.XXXXXX")"
 for command in "${commands[@]}"; do
   install -m755 "${staged_bin}/${command}" "${install_stage}/${command}"
+done
+for document in "${documents[@]}"; do
+  install -Dm644 "${staged_root}/${document}" "${doc_stage}/${document}"
+done
+for document in "${documents[@]}"; do
+  mv -fT "${doc_stage}/${document}" "${doc_dir}/${document}"
 done
 for command in "${commands[@]}"; do
   mv -f "${install_stage}/${command}" "${bin_dir}/${command}"
 done
 rm -rf -- "${install_stage}"
 install_stage=
+rm -rf -- "${doc_stage}"
+doc_stage=
 
 hash -r
 selected_bobr="$(command -v bobr 2>/dev/null || true)"
 echo "installed bobr ${version} into ${bin_dir}" >&2
+echo "installed documentation and licenses into ${doc_dir}" >&2
 if [ -z "${selected_bobr}" ]; then
   echo "add the installation directory to PATH:" >&2
   echo "  export PATH=\"${bin_dir}:\$PATH\"" >&2

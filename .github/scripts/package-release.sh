@@ -82,16 +82,31 @@ esac
 root_name="bobr-${release_tag}-${target}"
 root="${staging}/${root_name}"
 mkdir -p "${root}/bin"
-for binary in bobr bobr-repo bobr-fsobj-hash bobr-sandbox-launcher; do
+for binary in bobr bobr-config bobr-repo bobr-fsobj-hash bobr-sandbox-launcher; do
   require_file "${target_dir}/${binary}"
   install -m755 "${target_dir}/${binary}" "${root}/bin/${binary}"
   strip "${root}/bin/${binary}"
   verify_static_elf "${root}/bin/${binary}"
 done
+if [ "${BOBR_BUILD_GIT_DIRTY}" = true ]; then
+  source_notice="This archive was built from a working tree with local changes."
+else
+  source_url="https://github.com/aleksey-makarov/bobr/archive/refs/tags/${release_tag}.tar.gz"
+  source_notice="This archive was built from [Bobr ${release_tag}](${source_url})."
+fi
+awk -v notice="${source_notice}" '
+  /^<!-- release-source -->$/ { $0 = notice; replaced++ }
+  { print }
+  END { exit replaced != 1 }
+' "${repo_root}/docs/THIRD_PARTY.md" >"${staging}/THIRD_PARTY.md" \
+  || die "could not add the third-party source notice"
+install -Dm644 "${staging}/THIRD_PARTY.md" "${root}/docs/THIRD_PARTY.md"
 install -m644 "${repo_root}/README.md" "${root}/README.md"
-install -m644 "${repo_root}/LICENSE-APACHE" "${root}/LICENSE-APACHE"
-install -m644 "${repo_root}/LICENSE-MIT" "${root}/LICENSE-MIT"
+for license in LICENSE-APACHE LICENSE-MIT docs/third-party-licenses/LICENSE-{GPL-3.0,LGPL-3.0,MPL-2.0}; do
+  install -Dm644 "${repo_root}/${license}" "${root}/${license}"
+done
 
+"${root}/bin/bobr-config" --help >/dev/null
 "${root}/bin/bobr-fsobj-hash" --help >/dev/null
 "${root}/bin/bobr-repo" --version >/dev/null
 bobr_version="$("${root}/bin/bobr" --version)"

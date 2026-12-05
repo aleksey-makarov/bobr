@@ -130,7 +130,7 @@ command -v musl-gcc >/dev/null 2>&1 \
 host_cc_variable="CC_${host_target//-/_}"
 export "${host_cc_variable}=musl-gcc"
 
-main_packages=(bobr-build bobr-repo fsobj-hash bobr-sandbox-launcher)
+main_packages=(bobr-build bobr-config bobr-repo fsobj-hash bobr-sandbox-launcher)
 workflow_step="$(
   awk '
     /^ +- name: Build static x86_64 release$/ { in_step = 1; next }
@@ -240,7 +240,7 @@ extract_dir="${out}/install"
 mkdir "${extract_dir}"
 tar -xJf "${out}/${main_archive}" -C "${extract_dir}"
 
-installed_commands=(bobr bobr-repo bobr-fsobj-hash bobr-sandbox-launcher)
+installed_commands=(bobr bobr-config bobr-repo bobr-fsobj-hash bobr-sandbox-launcher)
 for command in "${installed_commands[@]}"; do
   source_path="${extract_dir}/${main_root}/bin/${command}"
   [ -f "${source_path}" ] || die "main archive is missing bin/${command}"
@@ -254,6 +254,7 @@ staged_build_info="$("${install_stage}/bobr" --build-info)"
 [ "${staged_build_info}" = "${expected_build_info}" ] \
   || die "staged bobr reports unexpected build information"
 "${install_stage}/bobr-repo" --version >/dev/null
+"${install_stage}/bobr-config" --help >/dev/null
 "${install_stage}/bobr-fsobj-hash" --help >/dev/null
 [ "$("${install_stage}/bobr-sandbox-launcher" --protocol-info)" = \
     '{"name":"bobr-sandbox-launcher","protocol_version":7}' ] \
@@ -268,6 +269,7 @@ install_stage=
 installed_build_info="$("${bin_dir}/bobr" --build-info)"
 [ "${installed_build_info}" = "${expected_build_info}" ] \
   || die "installed bobr reports unexpected build information"
+"${bin_dir}/bobr-config" --help >/dev/null
 
 hash -r
 selected_bobr="$(command -v bobr 2>/dev/null || true)"

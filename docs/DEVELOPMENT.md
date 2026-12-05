@@ -36,8 +36,8 @@ bobr/tools/release-check-and-install.sh
 ```
 
 The gate checks formatting, clippy, tests, rustdoc, the installer, and static
-musl release packaging and smoke tests. It installs `bobr`, `bobr-repo`,
-`bobr-fsobj-hash`, and `bobr-sandbox-launcher` only after all checks pass.
+musl release packaging and smoke tests. It installs `bobr`, `bobr-config`,
+`bobr-repo`, `bobr-fsobj-hash`, and `bobr-sandbox-launcher` after the checks pass.
 The bundle launcher is checked but not installed.
 
 A clean checkout is required by default. Use `--allow-dirty` while developing;
@@ -45,6 +45,13 @@ the installed `bobr --build-info` records the commit and dirty state.
 The destination is `$CARGO_INSTALL_ROOT/bin`, then `$CARGO_HOME/bin`, then
 `~/.cargo/bin`; `--bin-dir DIR` overrides it. Put that directory before other
 Bobr installations on `PATH`.
+
+The Pages workflow sets `BOBR_INSTALLER_TAG` in `.github/workflows/docs.yml`.
+After the release archive and `SHA256SUMS` are downloadable, test the
+installer from that tag into an empty `--bin-dir` using the tag's download URL.
+Run the installed `bobr-config --help` and check its `bobr-doc/` directory.
+Then update `BOBR_INSTALLER_TAG` so Pages publishes that installer. The
+published script downloads both files from its selected release.
 
 ## Check recipes
 

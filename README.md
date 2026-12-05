@@ -16,7 +16,7 @@ Github: [bobr](https://github.com/aleksey-makarov/bobr), [bobr-recipes](https://
 
 ## Try Bobr
 
-On x86-64 Linux, install the latest release with:
+The published installer runs on x86-64 Linux.
 
 ```sh
 curl -fsSL https://bobr.build/install.sh | bash
@@ -98,7 +98,7 @@ Qualcomm or any other organization.
 
 ## License
 
-Licensed under either of
+Bobr's own code is licensed under either of
 
 - Apache License, Version 2.0
   ([LICENSE-APACHE](https://github.com/aleksey-makarov/bobr/blob/master/LICENSE-APACHE) or
@@ -112,3 +112,9 @@ at your option.
 Unless you explicitly state otherwise, any contribution intentionally submitted
 for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
 dual licensed as above, without any additional terms or conditions.
+
+The `bobr-config` executable uses Malachite (LGPL-3.0-only) through its
+embedded Nickel interpreter. See [Third-party code in bobr-config][bobr-config-third-party]
+for license texts, source archives, and rebuilding instructions.
+
+[bobr-config-third-party]: docs/THIRD_PARTY.md
