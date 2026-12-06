@@ -65,7 +65,7 @@ EOF
 chmod 755 "${fixture_root}/bin/"*
 documents=(
   README.md LICENSE-APACHE LICENSE-MIT docs/THIRD_PARTY.md
-  docs/third-party-licenses/LICENSE-{GPL-3.0,LGPL-3.0,MPL-2.0}
+  docs/third-party-licenses/LICENSE-{GPL-3.0,LGPL-3.0,MPL-2.0,MIT-mimalloc}
 )
 mkdir -p "${fixture_root}/docs/third-party-licenses"
 for document in "${documents[@]}"; do

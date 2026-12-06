@@ -28,7 +28,7 @@ machine_pattern="Advanced Micro Devices X86-64"
 request_schema="bobr-request-v7"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-target_dir="${repo_root}/target/${target}/release"
+target_dir="${repo_root}/target/${target}"
 output_dir="$(mkdir -p "${output_dir}" && cd "${output_dir}" && pwd)"
 staging="$(mktemp -d)"
 
@@ -83,8 +83,13 @@ root_name="bobr-${release_tag}-${target}"
 root="${staging}/${root_name}"
 mkdir -p "${root}/bin"
 for binary in bobr bobr-config bobr-repo bobr-fsobj-hash bobr-sandbox-launcher; do
-  require_file "${target_dir}/${binary}"
-  install -m755 "${target_dir}/${binary}" "${root}/bin/${binary}"
+  profile=release
+  if [ "${binary}" = bobr-config ]; then
+    profile=config-release
+  fi
+  source_binary="${target_dir}/${profile}/${binary}"
+  require_file "${source_binary}"
+  install -m755 "${source_binary}" "${root}/bin/${binary}"
   strip "${root}/bin/${binary}"
   verify_static_elf "${root}/bin/${binary}"
 done
@@ -102,7 +107,8 @@ awk -v notice="${source_notice}" '
   || die "could not add the third-party source notice"
 install -Dm644 "${staging}/THIRD_PARTY.md" "${root}/docs/THIRD_PARTY.md"
 install -m644 "${repo_root}/README.md" "${root}/README.md"
-for license in LICENSE-APACHE LICENSE-MIT docs/third-party-licenses/LICENSE-{GPL-3.0,LGPL-3.0,MPL-2.0}; do
+for license in LICENSE-APACHE LICENSE-MIT \
+  docs/third-party-licenses/LICENSE-{GPL-3.0,LGPL-3.0,MPL-2.0,MIT-mimalloc}; do
   install -Dm644 "${repo_root}/${license}" "${root}/${license}"
 done
 

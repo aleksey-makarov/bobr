@@ -193,6 +193,10 @@ done
 for document in "${documents[@]}"; do
   [ -f "${staged_root}/${document}" ] || die "archive is missing ${document}"
 done
+mimalloc_license=docs/third-party-licenses/LICENSE-MIT-mimalloc
+if [ -f "${staged_root}/${mimalloc_license}" ]; then
+  documents+=("${mimalloc_license}")
+fi
 
 build_info="$("${staged_bin}/bobr" --build-info)" \
   || die "staged bobr failed to report build information"

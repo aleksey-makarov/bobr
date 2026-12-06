@@ -54,6 +54,7 @@ globset = "0.4"
 goblin = "0.10.7"
 indicatif = "0.18.4"
 libc = "0.2"
+mimalloc = { git = "https://github.com/microsoft/mimalloc", tag = "v3.7.2" }
 mockito = "1.6"
 nickel-lang-core = { version = "0.18", default-features = false }
 nix = { version = "0.29", features = ["dir", "fs", "hostname", "mount", "process", "sched", "user"] }
@@ -73,6 +74,11 @@ ureq = { version = "2", features = ["tls"] }
 xz2 = "0.1"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 zstd = "0.13"
+
+[profile.config-release]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
 
 [workspace.lints.rust]
 # Hygiene ratchets: the workspace is clean of all of these, so deny keeps it

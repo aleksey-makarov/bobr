@@ -130,7 +130,7 @@ command -v musl-gcc >/dev/null 2>&1 \
 host_cc_variable="CC_${host_target//-/_}"
 export "${host_cc_variable}=musl-gcc"
 
-main_packages=(bobr-build bobr-config bobr-repo fsobj-hash bobr-sandbox-launcher)
+main_packages=(bobr-build bobr-repo fsobj-hash bobr-sandbox-launcher)
 workflow_step="$(
   awk '
     /^ +- name: Build static x86_64 release$/ { in_step = 1; next }
@@ -145,7 +145,7 @@ workflow_packages="$(
     | awk '{ print $2 }' \
     | sort -u
 )"
-expected_packages="$(printf '%s\n' "${main_packages[@]}" | sort -u)"
+expected_packages="$(printf '%s\n' "${main_packages[@]}" bobr-config | sort -u)"
 if [ "${workflow_packages}" != "${expected_packages}" ]; then
   die "$(printf 'the release workflow builds a different package set than this script.\n  workflow: %s\n  here: %s' \
     "$(tr '\n' ' ' <<<"${workflow_packages}")" \
@@ -198,6 +198,8 @@ for package in "${main_packages[@]}"; do
 done
 cargo build --release --locked --target "${host_target}" \
   "${package_flags[@]}" --bins
+cargo build --profile config-release --locked --target "${host_target}" \
+  -p bobr-config --bins
 .github/scripts/package-release.sh \
   "${tag}" "${host_target}" "${source_date_epoch}" "${out}"
 main_archive="bobr-${host_target}.tar.xz"
