@@ -11,22 +11,23 @@ Run `bobr-config [--work-dir DIR] project.ncl` to edit a configuration.
 the sibling `project.values.toml` when its values change. Reset removes an
 explicit value for fields other than the two required launch paths.
 
-Run `./bobr-config.sh [--work-dir DIR] project.ncl` to generate with standalone
-Nickel using the saved values.
+Run `bobr-config --generate [--work-dir DIR] project.ncl` to generate using
+saved values and defaults. The source checkout also supplies
+`./bobr-config.sh [--work-dir DIR] project.ncl` for standalone Nickel.
 
-Both commands resolve relative arguments from the launch directory and
+All invocations resolve relative arguments from the launch directory and
 create the profile at startup if needed. They fill missing
 `meta.work_dir` and `meta.entry_path` with absolute paths.
 `--work-dir` supplies a missing `meta.work_dir`, with the launch directory
 as the default. The input argument selects the Nickel file to import.
 
-Run the included example from the `bobr-config/` directory with either command.
+Run the included example from the `bobr-config/` directory.
 Delete the generated `examples/etc/` directory before each generation to
 clear files from disabled modules.
 
 ```sh
-./configure --work-dir examples examples/machine.ncl
-./bobr-config.sh --work-dir examples examples/machine.ncl
+bobr-config --work-dir examples examples/machine.ncl
+bobr-config --generate --work-dir examples examples/machine.ncl
 ```
 
 Both commands write `examples/machine.json` and the guest files from
@@ -39,10 +40,10 @@ The entry file exports `evaluate`.
 ```text
 evaluate : Definitions -> { config: Record, outputs: Array Output }
 
-Output = { path, format, content }
+Output = { path, format, content, executable? }
 ```
 
-- Both commands pass the profile as `Definitions`. The shared `meta` module
+- The configurator passes the profile as `Definitions`. The shared `meta` module
   requires absolute paths for `meta.work_dir` and `meta.entry_path`.
 - The editor reads fields and `| doc "…"` descriptions from `config`.
   It skips fields and branches marked `| not_exported` or with a merge
@@ -55,6 +56,8 @@ Output = { path, format, content }
   absolute `path` for each file. The generator creates missing parent
   directories and evaluates `content` at generation time. Format `text`
   writes a string verbatim. Formats `json` and `toml` serialize the value.
+  `executable` is a boolean that defaults to `false`. Set it to `true` to
+  grant execute permission to the file owner.
   A symbolic link at the output path is followed if its target exists and
   replaced if its target is missing.
 

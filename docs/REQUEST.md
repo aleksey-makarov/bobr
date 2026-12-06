@@ -100,7 +100,7 @@ resolved configuration is:
 
 `secondaries.providers` is an ordered list of independent mapping and content
 capabilities. The low-level request contains one capability per entry; a
-profile-level repository that enables both is lowered into two consecutive
+provider configuration that enables both is lowered into two consecutive
 entries backed by the same source.
 
 `repository_cache` is an absolute path shared by all remote backends. If it is

@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile
@@ -66,11 +67,15 @@ def evaluate(expression):
 def write_files(files):
     staged = {}
     try:
-        for path, content in files.items():
+        for path, (content, executable) in files.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
                 staged[path] = Path(file.name)
                 file.write(content)
+                if executable:
+                    fd = file.fileno()
+                    mode = stat.S_IMODE(os.fstat(fd).st_mode)
+                    os.fchmod(fd, mode | stat.S_IXUSR)
         for path, temporary in staged.items():
             os.replace(temporary, path)
     finally:
@@ -100,7 +105,7 @@ try:
       }} & profile)
     """)
     if initial is not None:
-        write_files({profile_path: initial})
+        write_files({profile_path: (initial, False)})
 
     outputs = evaluate(f"""
     let runtime = import {literal(str(directory / "runtime.ncl"))} in
@@ -111,7 +116,7 @@ try:
         path = destination(Path(output["path"]))
         if any(path.is_relative_to(other) or other.is_relative_to(path) for other in (entry_path, profile_path, *files)):
             raise ValueError(f"Conflicting destination: {path}")
-        files[path] = output["content"]
+        files[path] = (output["content"], output["executable"])
     write_files(files)
     for path in files:
         print(f"Wrote {path}")

@@ -5,6 +5,7 @@ let plan = fun result =>
     if std.string.is_match "^/" path then
       {
         include path,
+        executable = std.record.get_or "executable" false output | Bool,
         content =
           if output.format == "text" then
             output.content | String

@@ -18,108 +18,82 @@ mv "bobr-recipes-${BOBR_VERSION}" bobr-recipes
 
 ## Configure a request
 
-Use the store itself as the working directory. Put the matching
-`bobr-recipes` checkout there, or link to it as `bobr-recipes`. Create
-`configure.ncl` next to it:
+Use the store itself as the working directory. Check out the recipes there
+under the name `bobr-recipes`, or create a symbolic link with that name.
+Create `bobr.ncl` next to it:
 
 ```nickel
 {
-  evaluate = (import "bobr-recipes/configure.ncl") {},
+  evaluate = (import "bobr-recipes/config.ncl") {},
 }
 ```
 
-With `bobr-config` and a Bobr binary that accepts `bobr-request-v7` on your
-PATH, run these commands from the store root. Press **F2** in the editor to
-generate the request, then **F10** to exit.
+Open the editor with `bobr-config ./bobr.ncl`. Press **F2** to save and generate
+and **F10** to exit. You can also generate directly from the saved values or
+defaults:
 
 ```sh
-bobr-config configure.ncl
-bobr request.json
+bobr-config --generate ./bobr.ncl
+bobr ./request.json
 ```
 
-The editor saves values in `configure.values.toml`. Its working-directory
-value defaults to the current directory and identifies the store. The build
-setting `build.goals` lists package-set attributes in order, and defaults to
-`["gzip_src"]` to fetch one source archive. List the available attributes
-with `bobr-recipes/bin/bobr-list-pkgs.sh`. Bobr puts the new run's logs under
-`logs/latest`. You can reuse the same request for subsequent runs.
+`bobr-config` saves values in `bobr.values.toml`, alongside `bobr.ncl`. Its working
+directory defaults to the current directory and identifies the store. Set
+`bobr.build.goals` to an ordered array of package-set attributes. It defaults to
+`["gzip_src"]` to fetch one source archive. Bobr puts the latest run's logs
+under `logs/latest`. You can reuse the same request for subsequent runs.
 
-The walkthroughs below use the legacy build-profile driver. Follow them with
-a matching pair of Bobr and recipes releases that use request schema `v6`.
+The examples below show values as TOML. Enter them in the editor or update the
+corresponding tables in `bobr.values.toml`. Keep the `[meta]` table initialized
+by `bobr-config`.
 
 ## Build and boot a QEMU system
 
-Create `bobr.ncl` beside `bobr-recipes` with this content:
+Select the boot artifacts and read prebuilt objects from the public repository:
 
-```nickel
-let bobrpkgs = import "bobr-recipes/bobrpkgs.ncl" in
-let pkgs = bobrpkgs [] in
-(import "bobr-recipes/profiles/bobr-user.ncl") & {
-  include pkgs,
-  goals = [pkgs.qemu_image, pkgs.initrd, pkgs.linux_bzimage],
-  secondaries.providers = [
-    import "bobr-recipes/profiles/provider-public.ncl",
-  ],
-}
+```toml
+[bobr.build]
+goals = ["qemu_image", "initrd", "linux_bzimage"]
+
+[bobr.repositories]
+read = ["public"]
 ```
-
-`bobr.ncl` is your build profile. `bobr-build.sh` evaluates it with Nickel and
-generates a JSON request for Bobr. This profile imports the package set and user
-defaults, selects three boot artifacts as goals, and enables a repository of
-prebuilt objects to speed up the build.
 
 ```sh
-mkdir -p bobr-store
-bobr-recipes/bin/bobr-build.sh
+bobr-config --generate ./bobr.ncl
+bobr ./request.json
+./run-qemu.sh
 ```
 
-This produces the EROFS root filesystem image, initramfs, and kernel.
-You can find them through the `qemu-image`, `initrd`, and `linux-bzimage` links
-in `bobr-store/object-refs/`. Allow roughly 1–2 minutes to download the prebuilt
-objects, depending on your connection.
+The boot artifacts are available through the `qemu-image`, `initrd`, and
+`linux-bzimage` links in `object-refs/`. The QEMU runner needs an x86-64 Linux
+host with access to `/dev/kvm` and `qemu-system-x86_64` and `mkfs.ext4` on
+`PATH`.
 
-To run the script, `qemu-system-x86_64` and `mkfs.ext4` must be on `PATH`, and
-your user must have access to `/dev/kvm` on an x86-64 Linux host:
-
-```sh
-bobr-recipes/tools/bobr-run-qemu.sh
-```
-
-The script finds the boot artifacts in the adjacent `bobr-store` and creates
-`bobr-home.img` beside it on first launch: a persistent 1 GiB ext4 disk for
-`/home`. It reuses that disk on subsequent launches.
-
-The terminal becomes the guest's root console, with automatic login. Shut down
-with `poweroff`; press **Ctrl-A, X** to exit QEMU directly. Changes under `/home`
-persist in `bobr-home.img`; changes elsewhere are discarded on reboot.
+The terminal becomes the guest's root console, with automatic login. Shut
+down with `poweroff` or press **Ctrl-A, X** to exit QEMU. The script creates
+`bobr-home.img` in the store on first launch, a persistent 1 GiB ext4 disk
+for `/home`. Changes elsewhere are discarded on reboot.
 
 ## Build and boot a GNOME system
 
-Using the same profile, build the GNOME image:
+Select the GNOME image for both the build and the runner:
 
-```sh
-bobr-recipes/bin/bobr-build.sh --target qemu_gnome_image
+```toml
+[bobr.build]
+goals = ["qemu_gnome_image", "initrd", "linux_bzimage"]
+
+[bobr.qemu]
+image = "gnome"
 ```
 
-Alternatively, change the profile’s `goals` to `[pkgs.qemu_gnome_image]` and run
-without `--target`.
+Generate, build, and run `./run-qemu.sh` as before. The desktop opens in
+a window. Host QEMU needs SDL/OpenGL and virtio GPU with Venus, and the host
+needs a working Vulkan driver.
+See the [QEMU graphics requirements](https://www.qemu.org/docs/master/system/devices/virtio/virtio-gpu.html).
 
-Your host QEMU must support SDL/OpenGL and virtio GPU with Venus; the host also
-needs a working Vulkan driver. See
-[QEMU graphics requirements](https://www.qemu.org/docs/master/system/devices/virtio/virtio-gpu.html).
-
-Launch GNOME:
-
-```sh
-bobr-recipes/tools/bobr-run-qemu-gnome.sh
-```
-
-The desktop opens in a window. The script reuses `bobr-home.img`; do not run
-both guests simultaneously.
-
-The systems booted above are still proof-of-concept demos, with much left to
-improve. For now, Bobr’s primary focus is the build system rather than a complete
-OS.
+The plain and GNOME runners share `bobr-home.img`. Shut down one guest before
+starting the other.
 
 ## Boot QEMU from a host bundle
 
@@ -128,11 +102,12 @@ packages a program with its runtime dependencies. Host bundles are still a proof
 of concept, but `host_bundle_qemu` includes QEMU and the boot images, so no host
 QEMU installation is needed. Access to `/dev/kvm` is still required.
 
-Build and run directly from the store:
+Set `bobr.build.goals` to `["host_bundle_qemu"]`, then build and run from the store:
 
 ```sh
-bobr-recipes/bin/bobr-build.sh --target host_bundle_qemu
-bobr-store/object-refs/host-bundle-qemu/bin/bobr-run-qemu
+bobr-config --generate ./bobr.ncl
+bobr ./request.json
+object-refs/host-bundle-qemu/bin/bobr-run-qemu
 ```
 
 The runner creates a persistent `home.img` in the current directory. Use `--help`
@@ -149,65 +124,58 @@ List the available targets:
 bobr-recipes/bin/bobr-list-pkgs.sh
 ```
 
-Build `gzip` using your existing profile:
+Set `bobr.build.goals` to `["gzip"]`, then generate the request and build:
 
 ```sh
-bobr-recipes/bin/bobr-build.sh --target gzip
+bobr-config --generate ./bobr.ncl
+bobr ./request.json
 ```
 
 Inspect its filesystem-tree manifest:
 
 ```sh
-cat bobr-store/object-refs/gzip-1.14
+cat object-refs/gzip-1.14
 ```
 
-The list shows the attribute used by `--target` and the recipe name used in
+The list shows the attribute used by `bobr.build.goals` and the recipe name used in
 `object-refs/`.
 
 The manifest lists paths, file metadata, and content hashes. Regular file contents
-are stored separately in `bobr-store/fs-files/`, shared between trees with
+are stored separately in `fs-files/`, shared between trees with
 identical files. The manifest itself does not contain those bytes.
 
 For details, see [Filesystem trees](./FS_TREE.md).
 
 ## Reuse results from another local store
 
-After building `gzip`, create `reuse.ncl` beside `bobr.ncl`:
+Set up a second store beside the store where you built `gzip`. Create
+`bobr.ncl` and link to the same `bobr-recipes` checkout there. Set the following
+values in the new store, substituting the name of the previous directory:
 
-```nickel
-let bobrpkgs = import "bobr-recipes/bobrpkgs.ncl" in
-let pkgs = bobrpkgs [] in
-(import "bobr-recipes/profiles/bobr-user.ncl") & {
-  include pkgs,
-  goals = [pkgs.gzip],
-  store = "bobr-store.new",
-  secondaries.providers = [
-    {
-      name = "previous",
-      mappings = true,
-      content = true,
-      local = {
-        store = "bobr-store",
-        transfer = "hardlink",
-      },
-    },
-  ],
-}
+```toml
+[bobr.build]
+goals = ["gzip"]
+
+[bobr.repositories]
+read = ["previous"]
+
+[bobr.repositories.providers.previous]
+mappings = true
+content = true
+
+[bobr.repositories.providers.previous.local]
+store = "../bobr-store"
+transfer = "hardlink"
 ```
-
-Build into a new store using this profile:
 
 ```sh
-mkdir bobr-store.new
-bobr-recipes/bin/bobr-build.sh reuse.ncl
+bobr-config --generate ./bobr.ncl
+bobr ./request.json
 ```
 
-Bobr finds the build mapping in the previous store and imports the result using
-hardlinks, without downloading or rebuilding. Both stores must be on the same
-filesystem.
-
-The result is available through `bobr-store.new/object-refs/`. Your original
-`bobr.ncl` remains unchanged.
+Bobr finds the build mapping in the previous store and imports the result
+using hardlinks. Both stores must be on the same filesystem for `hardlink`.
+Use `copy` to transfer content across filesystems.
 
 ## Add a recipe with an overlay
 
@@ -241,23 +209,23 @@ fun final => fun prev => {
 this builder creates files and directories from inline data.
 The nested path makes the result a directory containing `etc/greeting.txt`.
 
-In `bobr.ncl`, replace:
+In `bobr.ncl`, pass the overlay to `config.ncl`:
 
 ```nickel
-let pkgs = bobrpkgs [] in
+{
+  evaluate = (import "bobr-recipes/config.ncl") {
+    overlays = [import "./overlay.ncl"],
+  },
+}
 ```
 
-with:
-
-```nickel
-let pkgs = bobrpkgs [import "./overlay.ncl"] in
-```
-
-Build the new target and read the resulting file:
+Set `bobr.build.goals` to `["greeting"]`. Build the new target and read the
+resulting file:
 
 ```sh
-bobr-recipes/bin/bobr-build.sh --target greeting
-cat bobr-store/object-refs/greeting/etc/greeting.txt
+bobr-config --generate ./bobr.ncl
+bobr ./request.json
+cat object-refs/greeting/etc/greeting.txt
 ```
 
 Change `text` in the overlay and build again to update the file.
@@ -294,15 +262,16 @@ greeting_tree = {
 assigning root ownership and file mode `0644`. `final.greeting` refers to the
 recipe from the final overlaid set.
 
-Build and inspect the manifest:
+Set `bobr.build.goals` to `["greeting_tree"]`, then build and inspect the manifest:
 
 ```sh
-bobr-recipes/bin/bobr-build.sh --target greeting_tree
-cat bobr-store/object-refs/greeting-tree
+bobr-config --generate ./bobr.ncl
+bobr ./request.json
+cat object-refs/greeting-tree
 ```
 
 The manifest records the `etc/greeting.txt` path, ownership, mode, and fs-file hash.
-The file contents are stored separately in `bobr-store/fs-files/`.
+The file contents are stored separately in `fs-files/`.
 
 The files in `fs-files/` already carry their required ownership and permissions.
 Bobr can assemble a usable filesystem by hardlinking them into the layout
@@ -372,21 +341,16 @@ fun pkgs => {
 }
 ```
 
-In `bobr.ncl`, replace the `goals` line with:
-
-```nickel
-goals = [(import "./hello.ncl") pkgs],
-```
-
-Goals can refer directly to recipes outside the package set; no overlay is
-needed to build this recipe.
+Add `hello = (import "./hello.ncl") final,` to the record returned by
+`overlay.ncl` and set `bobr.build.goals` to `["hello"]`.
 
 Build, inspect the stored sources, and read the resulting fs-tree manifest:
 
 ```sh
-bobr-recipes/bin/bobr-build.sh
-ls bobr-store/object-refs/hello-source/
-cat bobr-store/object-refs/hello
+bobr-config --generate ./bobr.ncl
+bobr ./request.json
+ls object-refs/hello-source/
+cat object-refs/hello
 ```
 
 `hello-source` points to the source directory stored by Bobr; `hello` points to
@@ -445,7 +409,8 @@ Update the source hash and rebuild:
 
 ```sh
 bobr-fsobj-hash hello-src > hello-source.fsobj-hash
-bobr-recipes/bin/bobr-build.sh
+bobr-config --generate ./bobr.ncl
+bobr ./request.json
 ```
 
 ## Add the program to a QEMU system
@@ -467,11 +432,13 @@ qemu_rootfs = prev.qemu_rootfs & {
 
 This adds `hello` and its runtime dependencies to the image’s root filesystem.
 
-Rebuild the image and boot:
+Set `bobr.build.goals` to `["qemu_image", "initrd", "linux_bzimage"]` and
+`bobr.qemu.image` to `"plain"`. Rebuild the image and boot:
 
 ```sh
-bobr-recipes/bin/bobr-build.sh --target qemu_image
-bobr-recipes/tools/bobr-run-qemu.sh
+bobr-config --generate ./bobr.ncl
+bobr ./request.json
+./run-qemu.sh
 ```
 
 Allow several minutes (about six in a test run): changing the rootfs requires
@@ -487,40 +454,30 @@ by the recipes.
 
 ## Rebuild world using repository sources
 
-Use a new working directory containing `bobr-recipes`, or remove the existing
-`bobr-store` and `bobr.ncl`. Removing the store deletes all previous build results.
+Set up a new store with its own `bobr.ncl` and `bobr-recipes`. Choose the
+`world` goal and enable the public repository for content only:
 
-Create `bobr.ncl`:
+```toml
+[bobr.build]
+goals = ["world"]
 
-```nickel
-let bobrpkgs = import "bobr-recipes/bobrpkgs.ncl" in
-let pkgs = bobrpkgs [] in
-(import "bobr-recipes/profiles/bobr-user.ncl") & {
-  include pkgs,
-  goals = [pkgs.world],
-  secondaries.providers = [
-    (import "bobr-recipes/profiles/provider-public.ncl") & {
-      mappings = false,
-    },
-  ],
-}
+[bobr.repositories]
+read = ["public"]
+
+[bobr.repositories.providers.public]
+mappings = false
 ```
 
 The repository supplies content whose hash is already known, such as source
-archives. Build-result mappings are disabled, so Bobr builds from source rather
-than downloading prebuilt results. Missing sources are fetched from their
-configured origins.
-
-This is useful if you trust the source hashes in the recipes but do not want to
-trust prebuilt Bobr results. The build still relies on a prebuilt bootstrap
-environment. You can independently verify those source hashes
-by downloading the sources from upstream and running
-`bobr-fsobj-hash --mode=direct`. For non-executable files, this produces the same
+archives. Bobr rebuilds packages and fetches missing sources from their
+declared origins. The build uses a prebuilt bootstrap environment. To verify
+source hashes independently, download the files from upstream and run
+`bobr-fsobj-hash --mode=direct`. For non-executable files this gives the same
 hash as `sha256sum`.
 
 ```sh
-mkdir bobr-store
-bobr-recipes/bin/bobr-build.sh
+bobr-config --generate ./bobr.ncl
+bobr ./request.json
 ```
 
 Expect several gigabytes of downloads and many hours of compilation. `world`
@@ -528,33 +485,39 @@ builds all shipped images and host bundles.
 
 ## Build world without secondary stores
 
-Again, use a new working directory containing `bobr-recipes`, or remove the
-existing `bobr-store` and `bobr.ncl`.
+For a fresh build using upstream sources and local recipe files, set
+`bobr.build.goals` to `["world"]` and `bobr.repositories.read` to `[]` in a new store.
+Run the same generate and build commands. Subsequent runs reuse results in
+that store.
 
-Create `bobr.ncl`:
+## Publish a store
 
-```nickel
-let bobrpkgs = import "bobr-recipes/bobrpkgs.ncl" in
-let pkgs = bobrpkgs [] in
-(import "bobr-recipes/profiles/bobr-user.ncl") & {
-  include pkgs,
-  goals = [pkgs.world],
-  secondaries.providers = [],
-}
-```
+In the build store, set `bobr.publish.repository` to `"public"` or `"potato"`
+and run `bobr-config --generate ./bobr.ncl`. The two publication scripts are
+regenerated even when the name is empty, the default that disables publication.
+The publication destination is independent of `bobr.repositories.read`.
 
-Sources come from upstream servers or local recipe files.
+After building, run `./repo_prepare.sh` on the build server. It uploads
+immutable data and, if the repository state changes, writes
+`candidate-master.public.cbor` or `candidate-master.potato.cbor`.
+For a new bucket, `bobr.publish.create_bucket_if_missing = true` allows preparation
+to initialize it.
 
-This bypasses the prebuilt repository. You can also build Bobr itself from source
-instead of using its prebuilt binaries; see [Development](./DEVELOPMENT.md).
+Copy the candidate to a trusted signing host. Generate the scripts there with
+the same `bobr.publish.repository`, set `bobr.publish.signing_key` to the private key
+path on that host, then run `./repo_publish.sh /path/to/candidate.cbor`.
+Review the proposed update at the confirmation prompt.
 
-```sh
-mkdir bobr-store
-bobr-recipes/bin/bobr-build.sh
-```
+The scripts default to the AWS profile `bobr-public` or `bobr-potato`.
+Use separate S3 identities for preparation and publication. Set `AWS_PROFILE`
+to select a profile on either host. `bobr.publish.credentials_file` can set the
+credentials file, and `AWS_SHARED_CREDENTIALS_FILE` takes precedence when
+set. The `potato` preset expects its private CA certificate at
+`.config/bobr/local-repository-ca.cert.pem` inside the store. Override it
+with `bobr.repositories.providers.potato.remote.ca_bundle`.
 
-Expect several gigabytes of downloads and many hours of compilation. Subsequent
-runs reuse results in this store.
+See the [repository CLI](./REMOTE_REPOSITORY/CLI.md) for role permissions
+and the low-level commands.
 
 ## Next steps
 

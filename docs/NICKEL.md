@@ -49,87 +49,72 @@ fun pkgs =>
 an ordered non-empty array of goal recipe values. It lowers their shared DAG
 to a [request](./REQUEST.md). Bobr allocates a run when it executes the request.
 
-`configure.ncl` applies that function to the package-set attributes selected
-in `build.goals`. The project entry applies its first argument, currently
-`{}`, to obtain the `evaluate` function for `bobr-config`. See
-[Configure a request](./GETTING_STARTED.md#configure-a-request).
+## Configuration entry
 
-## Legacy build profiles
-
-The `v6` driver `bobr-build.sh` reads a **build profile** (`bobr.ncl`, shaped
-by `profiles/contracts.ncl`). A profile typically imports the
-`profiles/bobr-user.ncl` preset.
-
-The profile is itself the Nickel program that constructs the package set and
-selects its goals:
+The store's `bobr.ncl` exports `evaluate` for `bobr-config`. Apply
+`bobr-recipes/config.ncl` to an options record to obtain that function:
 
 ```nickel
-let bobrpkgs = import "bobr-recipes/bobrpkgs.ncl" in
-let pkgs = bobrpkgs [] in
-(import "bobr-recipes/profiles/bobr-user.ncl") & {
-  include pkgs,
-  goals = [pkgs.world],
+{
+  evaluate = (import "bobr-recipes/config.ncl") {
+    overlays = [import "./overlay.ncl"],
+    modules = [import "./settings.ncl"],
+  },
 }
 ```
 
-`include pkgs` adds the existing local `pkgs` value as a record field. Multiple
-goals share one lowered DAG and retain their array order. Repeated `--target
-NAME` options replace the profile goals for one invocation; each name is looked
-up in the profile's final `pkgs`.
-
-Profile goals are recipe values, not attribute names. They can also contain a
-recipe imported from outside `pkgs`, for example:
+Both arrays default to empty. Overlays extend the final package set in order.
+Each settings module implements `bobr-recipes/config/lib/module.ncl` and
+merges with the built-in modules using Nickel's `&`. For example, a module
+can set a project-specific default for `bobr.build.goals`:
 
 ```nickel
-goals = [(import "./hello.ncl") pkgs],
+let Module = import "bobr-recipes/config/lib/module.ncl" in
+{
+  config.bobr.build.goals | priority -50 = ["world"],
+} | Module
 ```
 
-Here `hello.ncl` is a function returning a recipe record. Such a recipe needs no
-overlay to be built, but cannot be selected by `--target` unless added to `pkgs`.
-See [Compile a local program](./GETTING_STARTED.md#compile-a-local-program).
+`evaluate` receives the values from `bobr.values.toml` and returns the
+configuration and the generated outputs. The `meta` section holds the launch
+paths. Build, repository, publication, and QEMU settings live under `bobr`.
+`request.json` lowers one shared DAG
+from the ordered package-set attributes in `bobr.build.goals`. The output also
+includes the QEMU runner and the two publication scripts.
+See [Getting Started](./GETTING_STARTED.md#configure-a-request) for the commands.
 
-A build profile can attach ordered local and remote backends to the Realizer.
-Capabilities are explicit and independent; enabling both on one profile entry
-is shorthand for two low-level request entries backed by the same source:
+## Secondary providers
 
-```nickel
-secondaries.providers = [
-  {
-    name = "previous",
-    mappings = true,
-    content = true,
-    local = {
-      store = "../bobr-store.previous",
-      transfer = "hardlink",
-    },
-  },
-  {
-    name = "public",
-    content = true,
-    remote = {
-      master_url = "https://repo.example/bobr/master",
-      trusted_keys = ["./repository-key.pem"],
-    },
-  },
-]
+`bobr.repositories.read` selects providers in lookup order. The `public` and
+`potato` presets enable both capabilities. Add local or remote providers by
+name under `bobr.repositories.providers`. For example:
+
+```toml
+[bobr.repositories]
+read = ["previous", "team"]
+
+[bobr.repositories.providers.previous]
+mappings = true
+content = true
+
+[bobr.repositories.providers.previous.local]
+store = "../bobr-store.previous"
+transfer = "hardlink"
+
+[bobr.repositories.providers.team]
+content = true
+
+[bobr.repositories.providers.team.remote]
+master_url = "https://repo.example/bobr/master"
+trusted_keys = ["keys/team.pem"]
 ```
 
-`mappings` allows authoritative `BuildKey` and `ReuseKey` answers; `content`
-allows acquisition for an already-known hash. Neither implies the other. Local
-content requires `transfer`: `hardlink` requires the relevant store directories
-to share filesystems, while `copy` deliberately creates independent inodes and
-works across filesystems. Local store paths, remote key paths, an optional CA
-bundle, and `secondaries.repository_cache` are resolved relative to the
-top-level profile. An empty cache setting selects
-`<store>/repository-cache`. See
-[Request](./REQUEST.md#secondary-providers) for the normalized wire contract.
-
-An optional `output_repository` section enables a post-build publication stage in
-`bobr-build.sh`. After a successful non-dry-run build, the driver uploads missing
-content and prepares an unsigned candidate master when the repository state
-changes; signing and publishing that master are separate administrator actions.
-This section is not included in the JSON build request. See
-[Repository CLI](./REMOTE_REPOSITORY/CLI.md) for preparation and publication.
+`mappings` enables authoritative `BuildKey` and `ReuseKey` lookup. `content`
+enables acquisition by an already-known hash. Enable either capability or
+both. Local content providers require `hardlink` on a shared filesystem
+or `copy` for separate inodes. Relative paths start at the store root. Bobr
+uses `repository-cache/` in the store for repository metadata.
+See [Request](./REQUEST.md#secondary-providers) for the normalized wire format.
 
 ## Local sources
 

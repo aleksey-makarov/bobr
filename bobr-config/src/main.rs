@@ -17,7 +17,12 @@ struct Args {
     entry: Option<PathBuf>,
     #[arg(long, value_name = "DIR", help = "Initial profile working directory")]
     work_dir: Option<PathBuf>,
-    #[arg(long, conflicts_with_all = ["entry", "work_dir"], help = "Create lib/ in the current directory")]
+    #[arg(
+        long,
+        help = "Generate files from the saved profile without opening the editor"
+    )]
+    generate: bool,
+    #[arg(long, conflicts_with_all = ["entry", "work_dir", "generate"], help = "Create lib/ in the current directory")]
     init_lib: bool,
 }
 
@@ -36,7 +41,13 @@ fn run(args: Args) -> Result<(), String> {
     }
     let entry = args.entry.expect("entry is required outside of --init-lib");
     let config = Config::new(&entry, args.work_dir.as_deref())?;
-    for path in ui::run(config, &entry.to_string_lossy())? {
+    let paths = if args.generate {
+        let definitions = config.load()?;
+        config.save_and_generate(&definitions, false)?
+    } else {
+        ui::run(config, &entry.to_string_lossy())?
+    };
+    for path in paths {
         println!("Wrote {}", path.display());
     }
     Ok(())

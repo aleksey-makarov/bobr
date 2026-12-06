@@ -70,28 +70,28 @@ bobr-recipes/bin/bobr-update-fsobj-hashes.sh
 ```
 
 Use `bobr-recipes/bin/bobr-update-fsobj-hashes.sh --check` to verify the locks.
-To lower a `v7` request without building, save a configuration in the
-editor as described in
-[Configure a request](./GETTING_STARTED.md#configure-a-request). With standalone
-Nickel you can generate the same output with `bobr-config.sh`:
+To lower a request using saved values and defaults, run from the store root:
 
 ```sh
-/path/to/bobr/bobr-config/bobr-config.sh configure.ncl
+bobr-config --generate ./bobr.ncl
 ```
 
 ## Acceptance builds
 
-For a cold `world` build with the legacy `v6` driver, create an empty store
-and set the profile's `store` to that path. Disable mappings on every secondary provider, or use
-`secondaries.providers = []`; an empty working store alone does not prevent
-prebuilt mapping hits. Content-only local or remote providers are allowed.
-Leave `output_repository` unset unless publication is intended.
+Set up a new store with [a configuration entry](./GETTING_STARTED.md#configure-a-request).
+For a cold `world` build, set `bobr.repositories.read` to `[]` or use content-only
+providers. A new store can reuse prebuilt results if its providers supply
+mappings.
+
+Set `bobr.build.goals` to `["world"]`, then generate and build:
 
 ```sh
-mkdir /path/to/new-store
-bobr-recipes/bin/bobr-build.sh --target world /path/to/profile.ncl
-bobr-recipes/bin/bobr-build.sh --target test_all /path/to/profile.ncl
+bobr-config --generate ./bobr.ncl
+bobr ./request.json
 ```
+
+Set `bobr.build.goals` to `["test_all"]` and run the same commands to build the
+acceptance recipes in that store.
 
 `world` builds the shipped images and host bundles; `test_all` runs the separate
 acceptance recipes and can reuse results from the preceding build. A cold

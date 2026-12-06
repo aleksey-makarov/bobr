@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::{env, fs, io};
 
@@ -40,6 +41,7 @@ pub(crate) struct Config {
 struct Output {
     path: PathBuf,
     content: String,
+    executable: bool,
 }
 
 impl Config {
@@ -151,10 +153,7 @@ impl Config {
             {
                 return Err(format!("Conflicting destination: {}", path.display()));
             }
-            files.push(Output {
-                path,
-                content: output.content,
-            });
+            files.push(Output { path, ..output });
         }
         if entry == profile {
             return Err(format!(
@@ -296,6 +295,7 @@ fn profile_output(path: PathBuf, definitions: &Value) -> Result<Output, String> 
     Ok(Output {
         path,
         content: export(program, ExportFormat::Toml)?,
+        executable: false,
     })
 }
 
@@ -308,6 +308,12 @@ fn stage(output: Output) -> Result<(PathBuf, tempfile::NamedTempFile), String> {
         fs::create_dir_all(parent)?;
         let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
         temporary.write_all(output.content.as_bytes())?;
+        if output.executable {
+            let file = temporary.as_file();
+            let mut permissions = file.metadata()?.permissions();
+            permissions.set_mode(permissions.mode() | 0o100);
+            file.set_permissions(permissions)?;
+        }
         Ok(temporary)
     };
     let temporary = write().map_err(|error| format!("{}: {error}", output.path.display()))?;
@@ -393,6 +399,47 @@ fn export(mut program: Program<CacheImpl>, format: ExportFormat) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generation_sets_execute_permission_only_when_requested() {
+        let directory = tempfile::tempdir().unwrap();
+        let entry = directory.path().join("project.ncl");
+        fs::write(
+            &entry,
+            r##"
+            {
+              evaluate = fun definitions => {
+                outputs = [
+                  {
+                    path = "%{definitions.meta.work_dir}/script.sh",
+                    format = "text",
+                    content = "#!/bin/sh\nexit 0\n",
+                    executable = true,
+                  },
+                  {
+                    path = "%{definitions.meta.work_dir}/request.json",
+                    format = "json",
+                    content = {},
+                  },
+                ],
+              },
+            }
+        "##,
+        )
+        .unwrap();
+        let config = Config::new(&entry, Some(directory.path())).unwrap();
+        let request = directory.path().join("request.json");
+        fs::write(&request, "{}").unwrap();
+        fs::set_permissions(&request, fs::Permissions::from_mode(0o700)).unwrap();
+
+        config
+            .save_and_generate(&config.load().unwrap(), false)
+            .unwrap();
+
+        let execute_bits = |path| fs::metadata(path).unwrap().permissions().mode() & 0o111;
+        assert_eq!(execute_bits(directory.path().join("script.sh")), 0o100);
+        assert_eq!(execute_bits(request), 0);
+    }
 
     #[test]
     fn load_initializes_only_missing_profile_paths() {
