@@ -31,6 +31,7 @@ pub(crate) struct OptionSpec {
     pub(crate) value: Value,
 }
 
+#[derive(Clone)]
 pub(crate) struct Config {
     entry: PathBuf,
     values: PathBuf,

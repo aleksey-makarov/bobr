@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 clap = { workspace = true, features = ["derive"] }
 cursive = { workspace = true, features = ["crossterm-backend"] }
+indicatif.workspace = true
 nickel-lang-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

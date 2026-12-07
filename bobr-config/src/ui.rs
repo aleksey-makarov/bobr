@@ -1,6 +1,7 @@
+use crate::GENERATING;
 use crate::config::{Config, Node, OptionSpec, Options};
 use cursive::align::HAlign;
-use cursive::event::Key;
+use cursive::event::{Event, EventResult, EventTrigger, Key};
 use cursive::theme::{BorderStyle, Color, ColorStyle, Effect, PaletteColor};
 use cursive::traits::*;
 use cursive::utils::{
@@ -13,9 +14,12 @@ use cursive::views::{
     PaddedView, SelectView, TextView,
 };
 use cursive::{Cursive, View};
+use indicatif::ProgressStyle;
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 #[derive(Clone)]
 struct Row {
@@ -29,6 +33,18 @@ struct Session {
     definitions: Value,
     options: Options,
     written: Vec<PathBuf>,
+    generation: Arc<Mutex<Option<Generation>>>,
+}
+
+struct Generation {
+    started: Instant,
+    worker: JoinHandle<Result<SaveResult, String>>,
+}
+
+struct SaveResult {
+    definitions: Value,
+    edit: Option<(Vec<String>, Option<Options>)>,
+    outputs: Result<Vec<PathBuf>, String>,
 }
 
 fn lookup<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
@@ -288,18 +304,88 @@ fn reset(siv: &mut Cursive) {
 }
 
 fn save(siv: &mut Cursive) {
-    if apply(siv) {
-        let state = siv.user_data::<Session>().unwrap();
-        let profile_changed = state.definitions != state.saved;
-        match state
-            .config
-            .save_and_generate(&state.definitions, profile_changed)
+    let draft = match draft(siv) {
+        Some((path, Ok(value))) => Some((path, value)),
+        Some((_, Err(error))) => {
+            show_error(siv, format!("Invalid JSON: {error}"));
+            return;
+        }
+        None => None,
+    };
+    let state = siv.user_data::<Session>().unwrap();
+    let config = state.config.clone();
+    let mut definitions = state.definitions.clone();
+    let path = draft.map(|(path, value)| {
+        set(&mut definitions, &path, value);
+        path
+    });
+    let validate = definitions != state.definitions;
+    let profile_changed = definitions != state.saved;
+    let started = Instant::now();
+    let worker = thread::Builder::new()
+        .name("generate".into())
+        .spawn(move || {
+            let options = validate
+                .then(|| config.evaluate(&definitions))
+                .transpose()?;
+            let outputs = config.save_and_generate(&definitions, profile_changed);
+            Ok(SaveResult {
+                definitions,
+                edit: path.map(|path| (path, options)),
+                outputs,
+            })
+        });
+    match worker {
+        Ok(worker) => {
+            *state.generation.lock().unwrap() = Some(Generation { started, worker });
+            siv.set_fps(10);
+        }
+        Err(error) => siv.add_layer(Dialog::info(format!("Could not start generation: {error}"))),
+    }
+}
+
+fn finish_generation(siv: &mut Cursive) {
+    let state = siv.user_data::<Session>().unwrap();
+    let generation = {
+        let mut generation = state.generation.lock().unwrap();
+        if !generation
+            .as_ref()
+            .is_some_and(|job| job.worker.is_finished())
         {
-            Ok(written) => {
-                state.written = written;
-                siv.quit();
+            return;
+        }
+        generation.take().unwrap()
+    };
+    siv.set_fps(0);
+    let result = match generation.worker.join() {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => {
+            show_error(siv, error);
+            return;
+        }
+        Err(_) => {
+            siv.add_layer(Dialog::info(
+                "Configuration generation failed unexpectedly.",
+            ));
+            return;
+        }
+    };
+    let state = siv.user_data::<Session>().unwrap();
+    match result.outputs {
+        Ok(written) => {
+            state.written = written;
+            siv.quit();
+        }
+        Err(error) => {
+            if let Some((path, options)) = result.edit {
+                if let Some(options) = options {
+                    state.definitions = result.definitions;
+                    state.options = options;
+                }
+                refresh(siv, &path);
+                let _ = siv.focus_name("value");
             }
-            Err(error) => siv.add_layer(Dialog::info(format!("Could not generate: {error}"))),
+            siv.add_layer(Dialog::info(format!("Could not generate: {error}")));
         }
     }
 }
@@ -323,12 +409,14 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
     let definitions = config.load()?;
     let options = config.evaluate(&definitions)?;
     let mut siv = cursive::default();
+    let generation = Arc::new(Mutex::new(None::<Generation>));
     siv.set_user_data(Session {
         config,
         saved: definitions.clone(),
         definitions,
         options,
         written: Vec::new(),
+        generation: Arc::clone(&generation),
     });
     let mut theme = siv.current_theme().clone();
     theme.shadow = false;
@@ -374,9 +462,18 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
         .full_screen()
         .max_height(9);
     let entry = title.to_owned();
+    let title_generation = Arc::clone(&generation);
+    let spinner = ProgressStyle::default_spinner();
     let title = Canvas::new("Saved")
         .with_draw(move |status, printer| {
-            let text = format!("{entry} — {status}");
+            let text = match title_generation.lock().unwrap().as_ref() {
+                Some(job) => {
+                    let elapsed = job.started.elapsed();
+                    let frame = spinner.get_tick_str((elapsed.as_millis() / 100) as u64);
+                    format!("{entry} — {frame} {GENERATING}  {} s", elapsed.as_secs())
+                }
+                None => format!("{entry} — {status}"),
+            };
             let width = printer.size.x;
             let text = if simple_suffix(&text, width).length == text.len() {
                 text
@@ -410,6 +507,14 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
             .child(details)
             .child(PaddedView::new(margins, footer)),
     );
+    siv.clear_global_callbacks(Event::CtrlChar('c'));
+    siv.set_on_pre_event_inner(EventTrigger::any(), move |event| match event {
+        Event::Refresh | Event::WindowResize | Event::Exit => None,
+        _ if generation.lock().unwrap().is_some() => Some(EventResult::with_cb(finish_generation)),
+        Event::CtrlChar('c') => Some(EventResult::with_cb(Cursive::quit)),
+        _ => None,
+    });
+    siv.set_on_pre_event(Event::Refresh, finish_generation);
     siv.add_global_callback(Key::F2, save);
     siv.add_global_callback(Key::F10, quit);
     siv.add_global_callback(Key::Esc, |s| {

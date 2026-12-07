@@ -5,10 +5,14 @@ mod ui;
 
 use clap::Parser;
 use config::Config;
+use indicatif::{ProgressBar, ProgressStyle};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
+
+const GENERATING: &str = "Generating configuration…";
 
 #[cfg(target_env = "musl")]
 #[global_allocator]
@@ -46,8 +50,7 @@ fn run(args: Args) -> Result<(), String> {
     let entry = args.entry.expect("entry is required outside of --init-lib");
     let config = Config::new(&entry, args.work_dir.as_deref())?;
     let paths = if args.generate {
-        let definitions = config.load()?;
-        config.save_and_generate(&definitions, false)?
+        generate(&config)?
     } else {
         ui::run(config, &entry.to_string_lossy())?
     };
@@ -55,6 +58,23 @@ fn run(args: Args) -> Result<(), String> {
         println!("Wrote {}", path.display());
     }
     Ok(())
+}
+
+fn generate(config: &Config) -> Result<Vec<PathBuf>, String> {
+    let spinner = ProgressBar::new_spinner();
+    if !spinner.is_hidden() {
+        spinner.set_style(
+            ProgressStyle::with_template("{spinner} {msg}  {elapsed}")
+                .expect("static generation progress template"),
+        );
+        spinner.set_message(GENERATING);
+        spinner.enable_steady_tick(Duration::from_millis(100));
+    }
+    let result = config
+        .load()
+        .and_then(|definitions| config.save_and_generate(&definitions, false));
+    spinner.finish_and_clear();
+    result
 }
 
 fn init_library(directory: &Path) -> Result<(), String> {
