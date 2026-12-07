@@ -1,3 +1,5 @@
+mod terminal;
+
 use crate::GENERATING;
 use crate::config::{Config, Node, OptionSpec, Options};
 use cursive::align::HAlign;
@@ -13,7 +15,7 @@ use cursive::views::{
     Button, Canvas, Checkbox, Dialog, DummyView, EditView, LinearLayout, OnEventView, OnLayoutView,
     PaddedView, SelectView, TextView,
 };
-use cursive::{Cursive, View};
+use cursive::{Cursive, CursiveRunnable, View};
 use indicatif::ProgressStyle;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -408,7 +410,7 @@ fn quit(siv: &mut Cursive) {
 pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
     let definitions = config.load()?;
     let options = config.evaluate(&definitions)?;
-    let mut siv = cursive::default();
+    let mut siv = CursiveRunnable::new(terminal::init);
     let generation = Arc::new(Mutex::new(None::<Generation>));
     siv.set_user_data(Session {
         config,
