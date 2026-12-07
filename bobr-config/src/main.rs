@@ -82,6 +82,7 @@ fn init_library(directory: &Path) -> Result<(), String> {
     for (name, content) in [
         ("module.ncl", include_str!("../lib/module.ncl")),
         ("meta.ncl", include_str!("../lib/meta.ncl")),
+        ("README.txt", include_str!("../lib/README.txt")),
     ] {
         let path = directory.join(name);
         if !library_file_matches(&path, content)? {

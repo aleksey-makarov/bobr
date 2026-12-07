@@ -3,8 +3,9 @@
 A terminal configuration editor and file generator for Nickel projects.
 
 Run `bobr-config --init-lib` in your project directory to create
-`lib/module.ncl` and `lib/meta.ncl` from the bundled library. The command fills
-in missing files and reports any mismatches before writing.
+`lib/module.ncl`, `lib/meta.ncl`, and `lib/README.txt` from the bundled
+library. The command fills in missing files and reports any mismatches before
+writing.
 
 Run `bobr-config [--work-dir DIR] project.ncl` to edit a configuration.
 **Save and generate** writes the project's output files and saves edits to
