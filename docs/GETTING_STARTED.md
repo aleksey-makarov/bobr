@@ -154,11 +154,13 @@ values in the new store, substituting the name of the previous directory:
   bobr.build.goals = ["gzip"],
   bobr.repositories = {
     read = ["previous"],
-    providers.previous = {
+    providers.local = [{
+      name = "previous",
       mappings = true,
       content = true,
-      local = { store = "../bobr-store", transfer = "hardlink" },
-    },
+      store = "../bobr-store",
+      transfer = "hardlink",
+    }],
   },
 }
 ```

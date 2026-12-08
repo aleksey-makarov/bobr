@@ -83,28 +83,41 @@ from the ordered package-set attributes in `bobr.build.goals`. The output also
 includes the QEMU runner and the two publication scripts.
 See [Getting Started](./GETTING_STARTED.md#configure-a-request) for the commands.
 
+Set host-specific acquisition limits in `bobr.build.limits.per_host` as a
+list of unique host names and positive limits.
+
+```nickel
+{
+  bobr.build.limits.per_host = [{ host = "gitlab.freedesktop.org", limit = 2 }],
+}
+```
+
 ## Secondary providers
 
 `bobr.repositories.read` selects providers in lookup order. The `public` and
-`potato` presets enable both capabilities. Add local or remote providers by
-name under `bobr.repositories.providers`. For example:
+`potato` presets enable both capabilities and can be edited under
+`bobr.repositories.providers.public` and `bobr.repositories.providers.potato`.
+Add named providers to `bobr.repositories.providers.local` or
+`bobr.repositories.providers.remote`. Names must be unique across both lists
+and the presets.
 
 ```nickel
 {
   bobr.repositories = {
     read = ["previous", "team"],
-    providers.previous = {
+    providers.local = [{
+      name = "previous",
       mappings = true,
       content = true,
-      local = { store = "../bobr-store.previous", transfer = "hardlink" },
-    },
-    providers.team = {
+      store = "../bobr-store.previous",
+      transfer = "hardlink",
+    }],
+    providers.remote = [{
+      name = "team",
       content = true,
-      remote = {
-        master_url = "https://repo.example/bobr/master",
-        trusted_keys = ["keys/team.pem"],
-      },
-    },
+      master_url = "https://repo.example/bobr/master",
+      trusted_keys = ["keys/team.pem"],
+    }],
   },
 }
 ```
