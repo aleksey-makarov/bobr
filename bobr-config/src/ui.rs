@@ -12,31 +12,18 @@ use cursive::utils::{
     lines::simple::{simple_prefix, simple_suffix},
     markup::StyledString,
 };
-use cursive::view::{Margins, ViewWrapper};
+use cursive::view::Margins;
 use cursive::views::{
     Button, Canvas, Checkbox, Dialog, DummyView, EditView, LinearLayout, OnEventView, OnLayoutView,
     PaddedView, SelectView, TextView,
 };
-use cursive::{Cursive, CursiveRunnable, Vec2, View};
+use cursive::{Cursive, CursiveRunnable, View};
 use indicatif::ProgressStyle;
 use nickel_lang_core::eval::value::NickelValue;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
-
-struct EditorPane<V> {
-    view: V,
-}
-
-impl<V: View> ViewWrapper for EditorPane<V> {
-    cursive::wrap_impl!(self.view: V);
-
-    fn wrap_required_size(&mut self, available: Vec2) -> Vec2 {
-        // Reserve space for the editor even when the selected row has no controls.
-        Vec2::new(available.x, available.y.clamp(5, 9))
-    }
-}
 
 #[derive(Clone)]
 struct Row {
@@ -294,7 +281,7 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
             } else {
                 "Default"
             };
-            details.add_child(TextView::new(format!("\n{origin}")).no_wrap());
+            details.add_child(TextView::new(origin).no_wrap());
             let mut actions = LinearLayout::horizontal();
             match row.node.as_ref() {
                 Node::OptionalRecord { children, .. } => {
@@ -371,11 +358,6 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
             if !actions.is_empty() {
                 details.add_child(actions);
             }
-            details.add_child(
-                TextView::new("")
-                    .style(ColorStyle::front(PaletteColor::TitleSecondary))
-                    .with_name("error"),
-            );
         }
     } else {
         details.add_child(TextView::new("No editable options."));
@@ -530,8 +512,16 @@ fn edit_array(siv: &mut Cursive, path: &[PathPart], edit: ArrayEdit) {
 }
 
 fn show_error(siv: &mut Cursive, error: String) {
-    siv.call_on_name("error", |view: &mut TextView| view.set_content(error));
     let _ = siv.focus_name("value");
+    siv.add_layer(
+        Dialog::around(
+            TextView::new(error)
+                .style(ColorStyle::front(PaletteColor::TitleSecondary))
+                .scrollable(),
+        )
+        .title("Configuration error")
+        .dismiss_button("OK"),
+    );
 }
 
 fn draft(siv: &mut Cursive) -> Option<(Vec<PathPart>, EditValue)> {
@@ -751,9 +741,9 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
             });
         })
         .fixed_height(1);
-    let details = EditorPane {
-        view: LinearLayout::vertical().with_name("details"),
-    };
+    let details = PaddedView::lrtb(0, 0, 1, 1, LinearLayout::vertical().with_name("details"))
+        .full_width()
+        .fixed_height(5);
     let details =
         OnEventView::new(details).on_event(EventTrigger::from_fn(pane_navigation), |_| {});
     let entry = title.to_owned();
