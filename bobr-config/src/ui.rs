@@ -182,7 +182,7 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
                 "Default"
             };
             details.add_child(TextView::new(format!("\n{origin}")).no_wrap());
-            let show_apply = match row.node.as_ref() {
+            match row.node.as_ref() {
                 Node::OptionalRecord { children, .. } => {
                     let checked = children.is_some();
                     let path = row.path.clone();
@@ -203,28 +203,18 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
                             })
                             .with_name("value"),
                     );
-                    false
                 }
                 Node::Option(spec) => {
                     add_value_editor(&mut details, input_value(state, &row.path, spec))
                 }
                 Node::Section(_) => unreachable!(),
-            };
-            let mut actions = LinearLayout::horizontal();
-            if show_apply {
-                actions.add_child(Button::new_raw("[Apply]", |s| {
-                    apply(s);
-                }));
             }
             let launch_path = matches!(row.path.as_slice(), [PathPart::Field(section), PathPart::Field(name)]
                 if section == "meta" && matches!(name.as_str(), "work_dir" | "entry_path"));
             if !launch_path {
-                if show_apply {
-                    actions.add_child(DummyView.fixed_width(1));
-                }
-                actions.add_child(Button::new_raw("[Reset]", reset));
+                details
+                    .add_child(LinearLayout::horizontal().child(Button::new_raw("[Reset]", reset)));
             }
-            details.add_child(actions);
             details.add_child(
                 TextView::new("")
                     .style(ColorStyle::front(PaletteColor::TitleSecondary))
@@ -237,7 +227,7 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
     siv.call_on_name("details", |view: &mut LinearLayout| *view = details);
 }
 
-fn add_value_editor(details: &mut LinearLayout, value: EditValue) -> bool {
+fn add_value_editor(details: &mut LinearLayout, value: EditValue) {
     if let EditValue::Bool(checked) = value {
         details.add_child(
             Checkbox::new()
@@ -247,7 +237,7 @@ fn add_value_editor(details: &mut LinearLayout, value: EditValue) -> bool {
                 })
                 .with_name("value"),
         );
-        return false;
+        return;
     }
 
     if matches!(&value, EditValue::Nickel(text) if text.starts_with(['[', '{'])) {
@@ -266,7 +256,6 @@ fn add_value_editor(details: &mut LinearLayout, value: EditValue) -> bool {
             .with_name("value")
             .full_width(),
     );
-    true
 }
 
 fn update_status(siv: &mut Cursive) {
@@ -565,7 +554,7 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
     // Non-breaking spaces keep each shortcut together when the footer wraps.
     let footer = TextView::new(
         [
-            "[Enter] Edit / Apply",
+            "[Enter] Edit / Confirm",
             "[Esc] Back to tree",
             "[F2] Save & generate",
             "[F10] Quit",
