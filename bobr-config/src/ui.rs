@@ -12,18 +12,31 @@ use cursive::utils::{
     lines::simple::{simple_prefix, simple_suffix},
     markup::StyledString,
 };
-use cursive::view::Margins;
+use cursive::view::{Margins, ViewWrapper};
 use cursive::views::{
     Button, Canvas, Checkbox, Dialog, DummyView, EditView, LinearLayout, OnEventView, OnLayoutView,
     PaddedView, SelectView, TextView,
 };
-use cursive::{Cursive, CursiveRunnable, View};
+use cursive::{Cursive, CursiveRunnable, Vec2, View};
 use indicatif::ProgressStyle;
 use nickel_lang_core::eval::value::NickelValue;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
+
+struct EditorPane<V> {
+    view: V,
+}
+
+impl<V: View> ViewWrapper for EditorPane<V> {
+    cursive::wrap_impl!(self.view: V);
+
+    fn wrap_required_size(&mut self, available: Vec2) -> Vec2 {
+        // Reserve space for the editor even when the selected row has no controls.
+        Vec2::new(available.x, available.y.clamp(5, 9))
+    }
+}
 
 #[derive(Clone)]
 struct Row {
@@ -738,10 +751,9 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
             });
         })
         .fixed_height(1);
-    let details = LinearLayout::vertical()
-        .with_name("details")
-        .full_screen()
-        .max_height(9);
+    let details = EditorPane {
+        view: LinearLayout::vertical().with_name("details"),
+    };
     let details =
         OnEventView::new(details).on_event(EventTrigger::from_fn(pane_navigation), |_| {});
     let entry = title.to_owned();
