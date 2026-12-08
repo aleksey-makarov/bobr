@@ -3,13 +3,13 @@ let system = import "system.ncl" in
 let qemu = import "qemu.ncl" in
 (system & qemu & {
   Schema.diagnostics = {
-    enable | Bool | doc "Include troubleshooting tools in the guest." | default = false,
+    include_tools | Bool | doc "Include troubleshooting tools in the guest." | default = false,
     verbose_boot | Bool | doc "Show systemd service status and enable debug logging during boot." | default = false,
   },
 
   config.system = {
     packages_contributions.diagnostics =
-      if config.diagnostics.enable then ["iproute2", "procps_ng", "vim"] else [],
+      if config.diagnostics.include_tools then ["iproute2", "procps_ng", "vim"] else [],
     kernel_args_contributions.diagnostics = {
       order = 200,
       values =

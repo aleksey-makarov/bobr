@@ -17,7 +17,7 @@ use cursive::views::{
 };
 use cursive::{Cursive, CursiveRunnable, View};
 use indicatif::ProgressStyle;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -25,8 +25,22 @@ use std::time::Instant;
 
 #[derive(Clone)]
 struct Row {
-    path: Vec<String>,
-    option: Option<OptionSpec>,
+    path: Vec<PathPart>,
+    node: Arc<Node>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum PathPart {
+    Field(String),
+    OptionalRecord(String),
+}
+
+impl PathPart {
+    fn field_name(&self) -> &str {
+        match self {
+            Self::Field(name) | Self::OptionalRecord(name) => name,
+        }
+    }
 }
 
 struct Session {
@@ -45,72 +59,83 @@ struct Generation {
 
 struct SaveResult {
     definitions: Value,
-    edit: Option<(Vec<String>, Option<Options>)>,
+    edit: Option<(Vec<PathPart>, Option<Options>)>,
     outputs: Result<Vec<PathBuf>, String>,
 }
 
-fn lookup<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
-    path.iter().try_fold(value, |value, key| value.get(key))
+fn lookup<'a>(value: &'a Value, path: &[PathPart]) -> Option<&'a Value> {
+    path.iter()
+        .try_fold(value, |value, part| value.get(part.field_name()))
 }
 
-fn set(value: &mut Value, path: &[String], definition: Value) {
+fn set(value: &mut Value, path: &[PathPart], definition: Value) {
     let (last, parents) = path.split_last().expect("option path is nonempty");
-    let parent = parents.iter().fold(value, |node, key| &mut node[key]);
-    parent[last] = definition;
+    let parent = parents.iter().fold(value, |node, part| {
+        let child = &mut node[part.field_name()];
+        if matches!(part, PathPart::OptionalRecord(_)) && !child.is_object() {
+            *child = json!({});
+        }
+        child
+    });
+    parent[last.field_name()] = definition;
 }
 
-fn remove(value: &mut Value, path: &[String]) {
-    let Some((key, rest)) = path.split_first() else {
+fn remove(value: &mut Value, path: &[PathPart]) {
+    let Some((part, rest)) = path.split_first() else {
         return;
     };
     if let Some(fields) = value.as_object_mut() {
+        let key = part.field_name();
         if rest.is_empty() {
             fields.remove(key);
         } else if let Some(child) = fields.get_mut(key) {
             remove(child, rest);
-            if child.as_object().is_some_and(|fields| fields.is_empty()) {
+            // An empty optional record is still an explicit choice to enable it.
+            if matches!(part, PathPart::Field(_))
+                && child.as_object().is_some_and(|fields| fields.is_empty())
+            {
                 fields.remove(key);
             }
         }
     }
 }
 
-fn append_rows(rows: &mut Vec<Row>, options: &Options, path: &[String]) {
+fn append_rows(rows: &mut Vec<Row>, options: &Options, path: &[PathPart]) {
     for (name, node) in options {
         let mut child = path.to_vec();
-        child.push(name.clone());
-        match node {
-            Node::Option(spec) => rows.push(Row {
-                path: child,
-                option: Some(spec.clone()),
-            }),
-            Node::Section(children) => {
-                rows.push(Row {
-                    path: child.clone(),
-                    option: None,
-                });
-                append_rows(rows, children, &child);
-            }
+        child.push(match node.as_ref() {
+            Node::OptionalRecord { .. } => PathPart::OptionalRecord(name.clone()),
+            _ => PathPart::Field(name.clone()),
+        });
+        rows.push(Row {
+            path: child.clone(),
+            node: Arc::clone(node),
+        });
+        match node.as_ref() {
+            Node::Section(children)
+            | Node::OptionalRecord {
+                children: Some(children),
+                ..
+            } => append_rows(rows, children, &child),
+            _ => (),
         }
     }
 }
 
 fn row_label(row: &Row, width: usize) -> StyledString {
     let (name, parents) = row.path.split_last().expect("option path is nonempty");
-    let name = format!("{}{name}", "  ".repeat(parents.len()));
-    let Some(spec) = &row.option else {
-        return StyledString::styled(name, Effect::Bold);
+    let name = format!("{}{}", "  ".repeat(parents.len()), name.field_name());
+    let description = match row.node.as_ref() {
+        Node::Section(_) => return StyledString::styled(name, Effect::Bold),
+        Node::Option(spec) => &spec.description,
+        Node::OptionalRecord { description, .. } => description,
     };
 
     let mut label = StyledString::plain(name);
     let separator = StyledString::plain(" — ");
     let available = width.saturating_sub(label.width() + separator.width());
-    if available > 0 && !spec.description.trim().is_empty() {
-        let description = spec
-            .description
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+    if available > 0 && !description.trim().is_empty() {
+        let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
         let description = if simple_prefix(&description, available).length == description.len() {
             description
         } else {
@@ -128,7 +153,7 @@ fn selected(siv: &mut Cursive) -> Option<Arc<Row>> {
         .flatten()
 }
 
-fn input_value<'a>(state: &'a Session, path: &[String], option: &'a OptionSpec) -> &'a Value {
+fn input_value<'a>(state: &'a Session, path: &[PathPart], option: &'a OptionSpec) -> &'a Value {
     lookup(&state.definitions, path).unwrap_or(&option.value)
 }
 
@@ -142,48 +167,50 @@ fn edit_text(value: &Value) -> String {
 fn describe(siv: &mut Cursive, row: Option<&Row>) {
     let mut details = LinearLayout::vertical();
     if let Some(row) = row {
-        if let Some(spec) = &row.option {
+        if matches!(row.node.as_ref(), Node::Section(_)) {
+            details.add_child(TextView::new("Select an option in this section."));
+        } else {
             let state = siv.user_data::<Session>().unwrap();
-            let value = input_value(state, &row.path, spec);
             let origin = if lookup(&state.definitions, &row.path).is_some() {
                 "User value"
             } else {
                 "Default"
             };
             details.add_child(TextView::new(format!("\n{origin}")).no_wrap());
-            if let Some(checked) = value.as_bool() {
-                let checkbox = Checkbox::new().with_checked(checked);
-                details.add_child(
-                    checkbox
-                        .on_change(|s, _| {
-                            apply(s);
-                        })
-                        .with_name("value"),
-                );
-            } else {
-                if value.is_array() || value.is_object() {
-                    details.add_child(TextView::new("Enter JSON."));
+            let show_apply = match row.node.as_ref() {
+                Node::OptionalRecord { children, .. } => {
+                    let checked = children.is_some();
+                    let path = row.path.clone();
+                    details.add_child(
+                        Checkbox::labelled("Set")
+                            .with_checked(checked)
+                            .on_change(move |s, enabled| {
+                                let value = if enabled { json!({}) } else { json!(false) };
+                                if !change(s, &path, Some(value)) {
+                                    s.call_on_name("value", |checkbox: &mut Checkbox| {
+                                        let _ = checkbox.set_checked(checked);
+                                    });
+                                }
+                            })
+                            .with_name("value"),
+                    );
+                    false
                 }
-                details.add_child(
-                    EditView::new()
-                        .content(edit_text(value))
-                        .on_submit(|s, _| {
-                            apply(s);
-                        })
-                        .with_name("value")
-                        .full_width(),
-                );
-            }
+                Node::Option(spec) => {
+                    add_value_editor(&mut details, input_value(state, &row.path, spec))
+                }
+                Node::Section(_) => unreachable!(),
+            };
             let mut actions = LinearLayout::horizontal();
-            if !value.is_boolean() {
+            if show_apply {
                 actions.add_child(Button::new_raw("[Apply]", |s| {
                     apply(s);
                 }));
             }
-            let launch_path = matches!(row.path.as_slice(), [section, name]
+            let launch_path = matches!(row.path.as_slice(), [PathPart::Field(section), PathPart::Field(name)]
                 if section == "meta" && matches!(name.as_str(), "work_dir" | "entry_path"));
             if !launch_path {
-                if !value.is_boolean() {
+                if show_apply {
                     actions.add_child(DummyView.fixed_width(1));
                 }
                 actions.add_child(Button::new_raw("[Reset]", reset));
@@ -194,13 +221,39 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
                     .style(ColorStyle::front(PaletteColor::TitleSecondary))
                     .with_name("error"),
             );
-        } else {
-            details.add_child(TextView::new("Select an option in this section."));
         }
     } else {
         details.add_child(TextView::new("No editable options."));
     }
     siv.call_on_name("details", |view: &mut LinearLayout| *view = details);
+}
+
+fn add_value_editor(details: &mut LinearLayout, value: &Value) -> bool {
+    if let Some(checked) = value.as_bool() {
+        details.add_child(
+            Checkbox::new()
+                .with_checked(checked)
+                .on_change(|s, _| {
+                    apply(s);
+                })
+                .with_name("value"),
+        );
+        return false;
+    }
+
+    if value.is_array() || value.is_object() {
+        details.add_child(TextView::new("Enter JSON."));
+    }
+    details.add_child(
+        EditView::new()
+            .content(edit_text(value))
+            .on_submit(|s, _| {
+                apply(s);
+            })
+            .with_name("value")
+            .full_width(),
+    );
+    true
 }
 
 fn update_status(siv: &mut Cursive) {
@@ -215,7 +268,7 @@ fn update_status(siv: &mut Cursive) {
     });
 }
 
-fn refresh(siv: &mut Cursive, selected_path: &[String]) {
+fn refresh(siv: &mut Cursive, selected_path: &[PathPart]) {
     let state = siv.user_data::<Session>().unwrap();
     let mut rows = Vec::new();
     append_rows(&mut rows, &state.options, &[]);
@@ -235,7 +288,7 @@ fn refresh(siv: &mut Cursive, selected_path: &[String]) {
     update_status(siv);
 }
 
-fn change(siv: &mut Cursive, path: &[String], value: Option<Value>) -> bool {
+fn change(siv: &mut Cursive, path: &[PathPart], value: Option<Value>) -> bool {
     let state = siv.user_data::<Session>().unwrap();
     let mut candidate = state.definitions.clone();
     if let Some(value) = value {
@@ -265,9 +318,11 @@ fn show_error(siv: &mut Cursive, error: String) {
     let _ = siv.focus_name("value");
 }
 
-fn draft(siv: &mut Cursive) -> Option<(Vec<String>, Result<Value, serde_json::Error>)> {
+fn draft(siv: &mut Cursive) -> Option<(Vec<PathPart>, Result<Value, serde_json::Error>)> {
     let row = selected(siv)?;
-    let option = row.option.as_ref()?;
+    let Node::Option(option) = row.node.as_ref() else {
+        return None;
+    };
     let state = siv.user_data::<Session>().unwrap();
     let current = input_value(state, &row.path, option);
     if let Some(before) = current.as_bool() {
@@ -300,7 +355,7 @@ fn apply(siv: &mut Cursive) -> bool {
 }
 
 fn reset(siv: &mut Cursive) {
-    if let Some(row) = selected(siv).filter(|row| row.option.is_some()) {
+    if let Some(row) = selected(siv).filter(|row| !matches!(row.node.as_ref(), Node::Section(_))) {
         change(siv, &row.path, None);
     }
 }
@@ -530,4 +585,25 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
     let _ = siv.focus_name("options");
     siv.try_run().map_err(|error| error.to_string())?;
     Ok(siv.take_user_data::<Session>().unwrap().written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editing_and_resetting_a_child_preserves_the_optional_record() {
+        let mut definitions = json!({});
+        let path = [
+            PathPart::OptionalRecord("proxy".into()),
+            PathPart::Field("port".into()),
+        ];
+
+        set(&mut definitions, &path, json!(3128));
+        assert_eq!(definitions, json!({ "proxy": { "port": 3128 } }));
+        remove(&mut definitions, &path);
+        assert_eq!(definitions, json!({ "proxy": {} }));
+        remove(&mut definitions, &path[..1]);
+        assert_eq!(definitions, json!({}));
+    }
 }

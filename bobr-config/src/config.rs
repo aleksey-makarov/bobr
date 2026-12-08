@@ -1,12 +1,12 @@
 use nickel_lang_core::cache::InputFormat;
 use nickel_lang_core::error::Error;
 use nickel_lang_core::error::report::{ColorOpt, report_as_str};
-use nickel_lang_core::eval::cache::CacheImpl;
 use nickel_lang_core::eval::value::NickelValue;
+use nickel_lang_core::eval::{Closure, cache::CacheImpl};
 use nickel_lang_core::program::{Program, ProgramBuilder};
 use nickel_lang_core::serialize::{self, ExportFormat};
-use nickel_lang_core::term::{BinaryOp, MergePriority, UnaryOp, make};
-use nickel_lang_core::typ::TypeF;
+use nickel_lang_core::term::{BinaryOp, MergePriority, RuntimeContract, UnaryOp, make};
+use nickel_lang_core::typ::{Type, TypeF};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -14,18 +14,22 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::{env, fs, io};
 
 const RUNTIME: &str = include_str!("../runtime.ncl");
 
-pub(crate) type Options = BTreeMap<String, Node>;
+pub(crate) type Options = BTreeMap<String, Arc<Node>>;
 
 pub(crate) enum Node {
     Option(OptionSpec),
+    OptionalRecord {
+        description: String,
+        children: Option<Options>,
+    },
     Section(Options),
 }
 
-#[derive(Clone)]
 pub(crate) struct OptionSpec {
     pub(crate) description: String,
     pub(crate) value: Value,
@@ -213,25 +217,102 @@ fn read_options(program: &mut Program<CacheImpl>, config: &NickelValue) -> Resul
         let value = program
             .eval_closure(value.into())
             .map_err(|error| nickel_error(program, error.into()))?;
-        let is_dictionary = metadata
-            .iter_annots()
-            .any(|annotation| matches!(annotation.typ.typ, TypeF::Dict { .. }));
-        let node = if value.as_record().is_some() && !is_dictionary {
-            let children = read_options(program, &value)?;
-            if children.is_empty() {
-                continue;
-            }
-            Node::Section(children)
-        } else {
-            Node::Option(OptionSpec {
+        let node = if let Some(variant) = value.as_enum_variant()
+            && matches!(variant.tag.label(), "None" | "Some")
+            && is_optional_record(program, &field.pending_contracts)?
+        {
+            let children = variant
+                .arg
+                .as_ref()
+                .map(|arg| {
+                    let record = program
+                        .eval_closure(arg.clone().into())
+                        .map_err(|error| nickel_error(program, error.into()))?;
+                    read_options(program, &record)
+                })
+                .transpose()
+                .map_err(|error| format!("{name}: {error}"))?;
+            Node::OptionalRecord {
                 description: metadata.doc().unwrap_or_default().to_owned(),
-                value: option_value(program, value)?,
-            })
+                children,
+            }
+        } else {
+            let is_dictionary = metadata
+                .iter_annots()
+                .any(|annotation| matches!(annotation.typ.typ, TypeF::Dict { .. }));
+            if value.as_record().is_some() && !is_dictionary {
+                let children = read_options(program, &value)?;
+                if children.is_empty() {
+                    continue;
+                }
+                Node::Section(children)
+            } else {
+                Node::Option(OptionSpec {
+                    description: metadata.doc().unwrap_or_default().to_owned(),
+                    value: option_value(program, value)?,
+                })
+            }
         };
-        options.insert(name.label().to_owned(), node);
+        options.insert(name.label().to_owned(), Arc::new(node));
     }
 
     Ok(options)
+}
+
+fn option_payload_type(typ: &Type) -> Option<Box<Type>> {
+    let TypeF::Enum(rows) = &typ.typ else {
+        return None;
+    };
+    if rows.iter().count() == 2 && rows.find_row("None".into())?.0.typ.is_none() {
+        rows.find_row("Some".into())?.0.typ
+    } else {
+        None
+    }
+}
+
+fn is_optional_record(
+    program: &mut Program<CacheImpl>,
+    contracts: &[RuntimeContract],
+) -> Result<bool, String> {
+    for contract in contracts {
+        let payload = match &contract.label.typ.typ {
+            TypeF::Enum(_) => option_payload_type(&contract.label.typ),
+            TypeF::Contract(_) => {
+                let evaluated = program
+                    .eval_closure(contract.contract.clone().into())
+                    .map_err(|error| nickel_error(program, error.into()))?;
+                evaluated
+                    .as_type()
+                    .and_then(|data| option_payload_type(&data.typ))
+            }
+            _ => None,
+        };
+        let Some(payload) = payload else {
+            continue;
+        };
+        match payload.typ {
+            TypeF::Record(_) => return Ok(true),
+            TypeF::Contract(expression) => {
+                // A parameterized Option captures its payload contract in the evaluated thunk.
+                let mut closure = Closure::from(expression);
+                if let Some(thunk) = contract.contract.as_thunk() {
+                    closure.env = thunk.get_owned().env;
+                }
+                let value = program
+                    .eval_closure(closure)
+                    .map_err(|error| nickel_error(program, error.into()))?;
+                if value.as_record().is_some()
+                    || value
+                        .as_type()
+                        .is_some_and(|data| matches!(data.typ.typ, TypeF::Record(_)))
+                {
+                    return Ok(true);
+                }
+            }
+            _ => (),
+        }
+    }
+    Ok(false)
 }
 
 fn option_value(program: &mut Program<CacheImpl>, value: NickelValue) -> Result<Value, String> {
@@ -508,17 +589,74 @@ mod tests {
         let options = config.evaluate(&config.load().unwrap()).unwrap();
 
         assert_eq!(options.keys().collect::<Vec<_>>(), ["meta", "settings"]);
-        let Node::Section(settings) = &options["settings"] else {
+        let Node::Section(settings) = options["settings"].as_ref() else {
             panic!("settings should be a section");
         };
-        let Node::Option(hosts) = &settings["hosts"] else {
+        let Node::Option(hosts) = settings["hosts"].as_ref() else {
             panic!("hosts should be an array input");
         };
         assert_eq!(hosts.description, "Additional hosts.");
         assert_eq!(hosts.value, json!(["example.org"]));
-        let Node::Option(files) = &settings["files"] else {
+        let Node::Option(files) = settings["files"].as_ref() else {
             panic!("files should be a dictionary input");
         };
         assert_eq!(files.value, json!({}));
+    }
+
+    #[test]
+    fn optional_record_round_trips_sparse_profile() {
+        let directory = tempfile::tempdir().unwrap();
+        let entry = directory.path().join("machine.ncl");
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/machine.ncl");
+        fs::write(&entry, format!("import {}", nickel_path(&example).unwrap())).unwrap();
+
+        let configuration = Config::new(&entry, Some(directory.path())).unwrap();
+        let mut definitions = configuration.load().unwrap();
+        let options = configuration.evaluate(&definitions).unwrap();
+        assert!(matches!(
+            options["openssh"].as_ref(),
+            Node::OptionalRecord { children: None, .. }
+        ));
+
+        definitions["openssh"] = json!({ "ports": [2222] });
+        let options = configuration.evaluate(&definitions).unwrap();
+        let Node::OptionalRecord {
+            children: Some(fields),
+            ..
+        } = options["openssh"].as_ref()
+        else {
+            panic!("enabled OpenSSH should expose its fields");
+        };
+        let Node::Option(open_firewall) = fields["open_firewall"].as_ref() else {
+            panic!("OpenSSH firewall setting should be editable");
+        };
+        assert_eq!(open_firewall.value, json!(true));
+
+        configuration.save_and_generate(&definitions, true).unwrap();
+        assert_eq!(configuration.load().unwrap(), definitions);
+        let machine = directory.path().join("machine.json");
+        let sshd_config = directory.path().join("etc/ssh/sshd_config");
+        let generated = fs::read_to_string(&machine).unwrap();
+        assert_eq!(
+            parse_json(&generated).unwrap()["openssh"],
+            json!({ "open_firewall": true, "ports": [2222] }),
+        );
+        assert!(
+            fs::read_to_string(&sshd_config)
+                .unwrap()
+                .starts_with("Port 2222\n")
+        );
+
+        definitions["openssh"] = json!(false);
+        let options = configuration.evaluate(&definitions).unwrap();
+        assert!(matches!(
+            options["openssh"].as_ref(),
+            Node::OptionalRecord { children: None, .. }
+        ));
+        let written = configuration.save_and_generate(&definitions, true).unwrap();
+        assert!(!written.contains(&sshd_config));
+        assert_eq!(configuration.load().unwrap(), definitions);
+        let generated = fs::read_to_string(&machine).unwrap();
+        assert_eq!(parse_json(&generated).unwrap()["openssh"], Value::Null);
     }
 }

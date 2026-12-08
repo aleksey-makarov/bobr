@@ -1,4 +1,4 @@
-examples/machine.json
-examples/machine.values.toml
+/examples/*.json
+/examples/*.values.toml
 /examples/etc/
 /target/

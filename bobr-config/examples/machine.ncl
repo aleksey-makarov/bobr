@@ -6,6 +6,18 @@ let machine =
   & (import "modules/timesyncd.ncl")
   & (import "modules/diagnostics.ncl")
 in
+let rec to_json = fun value =>
+  if std.is_record value then
+    std.record.map (fun _ field => to_json field) value
+  else if std.is_array value then
+    std.array.map to_json value
+  else
+    value |> match {
+      'None => null,
+      'Some payload => to_json payload,
+      other => other,
+    }
+in
 {
   evaluate = fun definitions =>
     let result | Module = machine & meta & { config = definitions } in
@@ -21,7 +33,7 @@ in
       config = result.config,
       outputs =
         [
-          { path = "%{work_dir}/machine.json", format = "json", content = result.config },
+          { path = "%{work_dir}/machine.json", format = "json", content = to_json result.config },
         ]
         @ files,
     },

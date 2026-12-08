@@ -3,9 +3,9 @@
 A terminal configuration editor and file generator for Nickel projects.
 
 Run `bobr-config --init-lib` in your project directory to create
-`lib/module.ncl`, `lib/meta.ncl`, and `lib/README.txt` from the bundled
-library. The command fills in missing files and reports any mismatches before
-writing.
+`lib/module.ncl`, `lib/meta.ncl`, `lib/option.ncl`, and `lib/README.txt` from
+the bundled library. The command fills in missing files and reports any
+mismatches before writing.
 
 Run `bobr-config [--work-dir DIR] project.ncl` to edit a configuration.
 **Save and generate** writes the project's output files and saves edits to
@@ -33,6 +33,9 @@ bobr-config --generate --work-dir examples examples/machine.ncl
 
 Both commands write `examples/machine.json` and the guest files from
 `system.files_contributions` under `examples/etc/`.
+Turn on `openssh` with **Set** to edit its ports and firewall setting.
+In `machine.json`, enabled optional records appear as objects and disabled
+ones as `null`.
 
 ## Nickel interface
 
@@ -53,6 +56,14 @@ Output = { path, format, content, executable? }
 - The editor shows the saved value or the value from `config`. It edits
   booleans, numbers, strings, arrays, and dictionaries with a Nickel
   dictionary contract. Editable values must round-trip through TOML.
+- Use `field | FromProfile | Option T` from `lib/option.ncl` for an editable
+  optional record. The editor shows a **Set** checkbox and expands the record
+  when checked. Use `'None` or `'Some {}` for the option's default, with
+  defaults for needed fields in the payload contract.
+- The profile uses `false` for an explicitly unset option and a table for a
+  set option. An empty table enables the option with its defaults. The
+  `FromProfile` contract converts these forms to Nickel variants after
+  merging. Reset removes the selected override.
 - `outputs` describes the files to generate. The project supplies an
   absolute `path` for each file. The generator creates missing parent
   directories and evaluates `content` at generation time. Format `text`
