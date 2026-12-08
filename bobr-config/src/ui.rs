@@ -511,9 +511,15 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
         view.layout(size);
     })
     .scrollable();
-    // Keep Down in the tree when the last row is already selected.
+    // Keep unhandled navigation keys from moving focus to the other pane.
+    let pane_navigation = |event: &Event| {
+        matches!(
+            event,
+            Event::Key(Key::Up | Key::Down | Key::Tab) | Event::Shift(Key::Tab)
+        )
+    };
     let options = OnEventView::new(options)
-        .on_event(Key::Down, |_| {})
+        .on_event(EventTrigger::from_fn(pane_navigation), |_| {})
         .full_screen();
     let separator = Canvas::new(())
         .with_draw(|_, printer| {
@@ -526,6 +532,8 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
         .with_name("details")
         .full_screen()
         .max_height(9);
+    let details =
+        OnEventView::new(details).on_event(EventTrigger::from_fn(pane_navigation), |_| {});
     let entry = title.to_owned();
     let title_generation = Arc::clone(&generation);
     let spinner = ProgressStyle::default_spinner();
@@ -586,6 +594,8 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
         if s.screen().len() > 1 {
             s.pop_layer();
         } else {
+            let row = selected(s);
+            describe(s, row.as_deref());
             let _ = s.focus_name("options");
         }
     });
