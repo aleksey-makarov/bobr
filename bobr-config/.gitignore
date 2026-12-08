@@ -1,4 +1,5 @@
 /examples/*.json
+/examples/*.values.ncl
 /examples/*.values.toml
 /examples/etc/
 /target/

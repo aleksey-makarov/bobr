@@ -1,7 +1,7 @@
 mod terminal;
 
 use crate::GENERATING;
-use crate::config::{Config, Node, OptionSpec, Options};
+use crate::config::{Config, EditValue, Node, OptionSpec, Options, record_field, set_record_field};
 use cursive::align::HAlign;
 use cursive::event::{Event, EventResult, EventTrigger, Key};
 use cursive::theme::{BorderStyle, Color, ColorStyle, Effect, PaletteColor};
@@ -17,7 +17,7 @@ use cursive::views::{
 };
 use cursive::{Cursive, CursiveRunnable, View};
 use indicatif::ProgressStyle;
-use serde_json::{Value, json};
+use nickel_lang_core::eval::value::NickelValue;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -45,8 +45,8 @@ impl PathPart {
 
 struct Session {
     config: Config,
-    saved: Value,
-    definitions: Value,
+    saved: NickelValue,
+    definitions: NickelValue,
     options: Options,
     written: Vec<PathBuf>,
     generation: Arc<Mutex<Option<Generation>>>,
@@ -58,46 +58,56 @@ struct Generation {
 }
 
 struct SaveResult {
-    definitions: Value,
+    profile: String,
     edit: Option<(Vec<PathPart>, Option<Options>)>,
     outputs: Result<Vec<PathBuf>, String>,
 }
 
-fn lookup<'a>(value: &'a Value, path: &[PathPart]) -> Option<&'a Value> {
-    path.iter()
-        .try_fold(value, |value, part| value.get(part.field_name()))
-}
-
-fn set(value: &mut Value, path: &[PathPart], definition: Value) {
-    let (last, parents) = path.split_last().expect("option path is nonempty");
-    let parent = parents.iter().fold(value, |node, part| {
-        let child = &mut node[part.field_name()];
-        if matches!(part, PathPart::OptionalRecord(_)) && !child.is_object() {
-            *child = json!({});
-        }
-        child
-    });
-    parent[last.field_name()] = definition;
-}
-
-fn remove(value: &mut Value, path: &[PathPart]) {
-    let Some((part, rest)) = path.split_first() else {
-        return;
-    };
-    if let Some(fields) = value.as_object_mut() {
-        let key = part.field_name();
-        if rest.is_empty() {
-            fields.remove(key);
-        } else if let Some(child) = fields.get_mut(key) {
-            remove(child, rest);
-            // An empty optional record is still an explicit choice to enable it.
-            if matches!(part, PathPart::Field(_))
-                && child.as_object().is_some_and(|fields| fields.is_empty())
-            {
-                fields.remove(key);
-            }
-        }
+fn optional_payload(value: &NickelValue) -> Option<&NickelValue> {
+    let variant = value.as_enum_variant()?;
+    if variant.tag.label() == "Some" {
+        variant.arg.as_ref()
+    } else {
+        None
     }
+}
+
+fn child_record<'a>(record: &'a NickelValue, part: &PathPart) -> Option<&'a NickelValue> {
+    let value = record_field(record, part.field_name())?;
+    match part {
+        PathPart::Field(_) => Some(value),
+        PathPart::OptionalRecord(_) => optional_payload(value),
+    }
+}
+
+fn lookup<'a>(record: &'a NickelValue, path: &[PathPart]) -> Option<&'a NickelValue> {
+    let (last, parents) = path.split_last()?;
+    let parent = parents.iter().try_fold(record, child_record)?;
+    record_field(parent, last.field_name())
+}
+
+fn some(value: NickelValue) -> NickelValue {
+    NickelValue::enum_variant_posless("Some", Some(value))
+}
+
+fn update(record: &mut NickelValue, path: &[PathPart], definition: Option<NickelValue>) {
+    let (part, rest) = path.split_first().expect("option path is nonempty");
+    let replacement = if rest.is_empty() {
+        definition
+    } else {
+        let existing = child_record(record, part);
+        if existing.is_none() && definition.is_none() {
+            return;
+        }
+        let mut child = existing.cloned().unwrap_or_else(NickelValue::empty_record);
+        update(&mut child, rest, definition);
+        match part {
+            PathPart::OptionalRecord(_) => Some(some(child)),
+            PathPart::Field(_) if child.as_record().is_some_and(|fields| fields.is_empty()) => None,
+            PathPart::Field(_) => Some(child),
+        }
+    };
+    set_record_field(record, part.field_name(), replacement);
 }
 
 fn append_rows(rows: &mut Vec<Row>, options: &Options, path: &[PathPart]) {
@@ -153,15 +163,10 @@ fn selected(siv: &mut Cursive) -> Option<Arc<Row>> {
         .flatten()
 }
 
-fn input_value<'a>(state: &'a Session, path: &[PathPart], option: &'a OptionSpec) -> &'a Value {
-    lookup(&state.definitions, path).unwrap_or(&option.value)
-}
-
-fn edit_text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        _ => value.to_string(),
-    }
+fn input_value(state: &Session, path: &[PathPart], option: &OptionSpec) -> EditValue {
+    lookup(&state.definitions, path)
+        .map(EditValue::from_nickel)
+        .unwrap_or_else(|| option.value.clone())
 }
 
 fn describe(siv: &mut Cursive, row: Option<&Row>) {
@@ -185,7 +190,11 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
                         Checkbox::labelled("Set")
                             .with_checked(checked)
                             .on_change(move |s, enabled| {
-                                let value = if enabled { json!({}) } else { json!(false) };
+                                let value = if enabled {
+                                    some(NickelValue::empty_record())
+                                } else {
+                                    NickelValue::enum_tag_posless("None")
+                                };
                                 if !change(s, &path, Some(value)) {
                                     s.call_on_name("value", |checkbox: &mut Checkbox| {
                                         let _ = checkbox.set_checked(checked);
@@ -228,8 +237,8 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
     siv.call_on_name("details", |view: &mut LinearLayout| *view = details);
 }
 
-fn add_value_editor(details: &mut LinearLayout, value: &Value) -> bool {
-    if let Some(checked) = value.as_bool() {
+fn add_value_editor(details: &mut LinearLayout, value: EditValue) -> bool {
+    if let EditValue::Bool(checked) = value {
         details.add_child(
             Checkbox::new()
                 .with_checked(checked)
@@ -241,12 +250,16 @@ fn add_value_editor(details: &mut LinearLayout, value: &Value) -> bool {
         return false;
     }
 
-    if value.is_array() || value.is_object() {
-        details.add_child(TextView::new("Enter JSON."));
+    if matches!(&value, EditValue::Nickel(text) if text.starts_with(['[', '{'])) {
+        details.add_child(TextView::new("Enter a Nickel value."));
     }
+    let text = match value {
+        EditValue::String(text) | EditValue::Nickel(text) => text,
+        EditValue::Bool(_) => unreachable!(),
+    };
     details.add_child(
         EditView::new()
-            .content(edit_text(value))
+            .content(text)
             .on_submit(|s, _| {
                 apply(s);
             })
@@ -288,16 +301,12 @@ fn refresh(siv: &mut Cursive, selected_path: &[PathPart]) {
     update_status(siv);
 }
 
-fn change(siv: &mut Cursive, path: &[PathPart], value: Option<Value>) -> bool {
+fn change(siv: &mut Cursive, path: &[PathPart], value: Option<NickelValue>) -> bool {
     let state = siv.user_data::<Session>().unwrap();
     let mut candidate = state.definitions.clone();
-    if let Some(value) = value {
-        set(&mut candidate, path, value);
-    } else {
-        remove(&mut candidate, path);
-    }
+    update(&mut candidate, path, value);
     if candidate != state.definitions {
-        match state.config.evaluate(&candidate) {
+        match state.config.evaluate(&candidate.to_string()) {
             Ok(options) => {
                 state.definitions = candidate;
                 state.options = options;
@@ -318,39 +327,45 @@ fn show_error(siv: &mut Cursive, error: String) {
     let _ = siv.focus_name("value");
 }
 
-fn draft(siv: &mut Cursive) -> Option<(Vec<PathPart>, Result<Value, serde_json::Error>)> {
+fn draft(siv: &mut Cursive) -> Option<(Vec<PathPart>, EditValue)> {
     let row = selected(siv)?;
     let Node::Option(option) = row.node.as_ref() else {
         return None;
     };
     let state = siv.user_data::<Session>().unwrap();
     let current = input_value(state, &row.path, option);
-    if let Some(before) = current.as_bool() {
+    let value = if let EditValue::Bool(before) = current {
         let after = siv.call_on_name("value", |view: &mut Checkbox| view.is_checked())?;
-        (before != after).then(|| (row.path.clone(), Ok(Value::Bool(after))))
+        (before != after).then_some(EditValue::Bool(after))
     } else {
-        let is_string = current.is_string();
-        let before = edit_text(current);
         let after = siv.call_on_name("value", |view: &mut EditView| view.get_content())?;
-        (before != *after).then(|| {
-            let value = if is_string {
-                Ok(Value::String(after.to_string()))
-            } else {
-                serde_json::from_str(&after)
-            };
-            (row.path.clone(), value)
-        })
-    }
+        match current {
+            EditValue::String(before) if before != *after => {
+                Some(EditValue::String(after.to_string()))
+            }
+            EditValue::Nickel(before) if before != *after => {
+                Some(EditValue::Nickel(after.to_string()))
+            }
+            _ => None,
+        }
+    };
+    value.map(|value| (row.path.clone(), value))
+}
+
+fn parsed_draft(siv: &mut Cursive) -> Result<Option<(Vec<PathPart>, NickelValue)>, String> {
+    draft(siv)
+        .map(|(path, value)| value.into_nickel().map(|value| (path, value)))
+        .transpose()
 }
 
 fn apply(siv: &mut Cursive) -> bool {
-    match draft(siv) {
-        Some((path, Ok(value))) => change(siv, &path, Some(value)),
-        Some((_, Err(error))) => {
-            show_error(siv, format!("Invalid JSON: {error}"));
+    match parsed_draft(siv) {
+        Ok(Some((path, value))) => change(siv, &path, Some(value)),
+        Err(error) => {
+            show_error(siv, error);
             false
         }
-        None => true,
+        Ok(None) => true,
     }
 }
 
@@ -361,33 +376,31 @@ fn reset(siv: &mut Cursive) {
 }
 
 fn save(siv: &mut Cursive) {
-    let draft = match draft(siv) {
-        Some((path, Ok(value))) => Some((path, value)),
-        Some((_, Err(error))) => {
-            show_error(siv, format!("Invalid JSON: {error}"));
+    let draft = match parsed_draft(siv) {
+        Ok(draft) => draft,
+        Err(error) => {
+            show_error(siv, error);
             return;
         }
-        None => None,
     };
     let state = siv.user_data::<Session>().unwrap();
     let config = state.config.clone();
     let mut definitions = state.definitions.clone();
     let path = draft.map(|(path, value)| {
-        set(&mut definitions, &path, value);
+        update(&mut definitions, &path, Some(value));
         path
     });
     let validate = definitions != state.definitions;
     let profile_changed = definitions != state.saved;
+    let profile = definitions.to_string();
     let started = Instant::now();
     let worker = thread::Builder::new()
         .name("generate".into())
         .spawn(move || {
-            let options = validate
-                .then(|| config.evaluate(&definitions))
-                .transpose()?;
-            let outputs = config.save_and_generate(&definitions, profile_changed);
+            let options = validate.then(|| config.evaluate(&profile)).transpose()?;
+            let outputs = config.save_and_generate(&profile, profile_changed);
             Ok(SaveResult {
-                definitions,
+                profile,
                 edit: path.map(|path| (path, options)),
                 outputs,
             })
@@ -436,7 +449,13 @@ fn finish_generation(siv: &mut Cursive) {
         Err(error) => {
             if let Some((path, options)) = result.edit {
                 if let Some(options) = options {
-                    state.definitions = result.definitions;
+                    match EditValue::Nickel(result.profile).into_nickel() {
+                        Ok(definitions) => state.definitions = definitions,
+                        Err(error) => {
+                            show_error(siv, error);
+                            return;
+                        }
+                    }
                     state.options = options;
                 }
                 refresh(siv, &path);
@@ -464,7 +483,7 @@ fn quit(siv: &mut Cursive) {
 
 pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
     let definitions = config.load()?;
-    let options = config.evaluate(&definitions)?;
+    let options = config.evaluate(&definitions.to_string())?;
     let mut siv = CursiveRunnable::new(terminal::init);
     let generation = Arc::new(Mutex::new(None::<Generation>));
     siv.set_user_data(Session {
@@ -593,17 +612,22 @@ mod tests {
 
     #[test]
     fn editing_and_resetting_a_child_preserves_the_optional_record() {
-        let mut definitions = json!({});
+        let mut definitions = NickelValue::empty_record();
         let path = [
             PathPart::OptionalRecord("proxy".into()),
             PathPart::Field("port".into()),
         ];
 
-        set(&mut definitions, &path, json!(3128));
-        assert_eq!(definitions, json!({ "proxy": { "port": 3128 } }));
-        remove(&mut definitions, &path);
-        assert_eq!(definitions, json!({ "proxy": {} }));
-        remove(&mut definitions, &path[..1]);
-        assert_eq!(definitions, json!({}));
+        let port = EditValue::Nickel("3128".into()).into_nickel().unwrap();
+        update(&mut definitions, &path, Some(port.clone()));
+        assert_eq!(lookup(&definitions, &path), Some(&port));
+        update(&mut definitions, &path, None);
+        assert_eq!(lookup(&definitions, &path), None);
+        assert_eq!(
+            lookup(&definitions, &path[..1]),
+            Some(&some(NickelValue::empty_record()))
+        );
+        update(&mut definitions, &path[..1], None);
+        assert_eq!(definitions, NickelValue::empty_record());
     }
 }

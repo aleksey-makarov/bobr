@@ -1,11 +1,10 @@
 let Module = import "../lib/module.ncl" in
-let { FromProfile, Option } = import "../lib/option.ncl" in
+let { Option } = import "../lib/option.ncl" in
 let system = import "system.ncl" in
 let firewall = import "firewall.ncl" in
 let Port = import "port-type.ncl" in
 (system & firewall & {
   Schema.openssh
-    | FromProfile
     | Option {
       open_firewall | Bool | doc "Allow incoming connections to the OpenSSH server through the firewall." | default = true,
       ports | Array Port | doc "TCP ports on which the OpenSSH server listens." | default = [22],

@@ -30,7 +30,7 @@ if Path(args.entry).suffix != ".ncl":
 launch_dir = os.getcwd()
 entry = os.path.join(launch_dir, args.entry)
 work_dir = os.path.join(launch_dir, args.work_dir[0]) if args.work_dir else launch_dir
-profile = Path(entry).with_suffix(".values.toml")
+profile = Path(entry).with_suffix(".values.ncl")
 
 
 def literal(text):
@@ -57,11 +57,13 @@ def destination(path):
     raise ValueError(f"Cannot resolve path: {path}")
 
 
-def evaluate(expression):
-    result = subprocess.run(["nickel", "export"], input=expression, text=True, stdout=subprocess.PIPE)
+def nickel(command, expression):
+    result = subprocess.run(
+        ["nickel", command], input=expression, text=True, stdout=subprocess.PIPE
+    )
     if result.returncode:
         sys.exit(result.returncode)
-    return json.loads(result.stdout)
+    return result.stdout
 
 
 def write_files(files):
@@ -91,26 +93,27 @@ try:
     if profile_path == entry_path:
         raise ValueError(f"Profile points to the entry file: {profile_path}")
 
-    profile_import = f"(import {literal(str(profile))} as 'Toml)"
+    profile_import = f"(import {literal(str(profile))})"
     source = profile_import if profile.exists() else "{}"
-    initial = evaluate(f"""
+    initial = nickel("eval", f"""
     let profile = {source} in
     let meta = std.record.get_or "meta" {{}} profile in
-    if std.record.has_field "work_dir" meta && std.record.has_field "entry_path" meta then
+    let has_work_dir = std.record.has_field "work_dir" meta in
+    let has_entry_path = std.record.has_field "entry_path" meta in
+    if has_work_dir && has_entry_path then
       null
     else
-      std.serialize 'Toml ({{
-        meta.work_dir | default = {literal(work_dir)},
-        meta.entry_path | default = {literal(entry)},
-      }} & profile)
+      profile
+      & (if has_work_dir then {{}} else {{ meta.work_dir = {literal(work_dir)} }})
+      & (if has_entry_path then {{}} else {{ meta.entry_path = {literal(entry)} }})
     """)
-    if initial is not None:
+    if initial.strip() != "null":
         write_files({profile_path: (initial, False)})
 
-    outputs = evaluate(f"""
+    outputs = json.loads(nickel("export", f"""
     let runtime = import {literal(str(directory / "runtime.ncl"))} in
     runtime.plan ((import {literal(entry)}).evaluate {profile_import})
-    """)
+    """))
     files = {}
     for output in outputs:
         path = destination(Path(output["path"]))

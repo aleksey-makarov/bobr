@@ -1,9 +1,8 @@
 let Module = import "../lib/module.ncl" in
-let { FromProfile, Option } = import "../lib/option.ncl" in
+let { Option } = import "../lib/option.ncl" in
 let system = import "system.ncl" in
 (system & {
   Schema.weston
-    | FromProfile
     | Option {
       cursor_size | std.number.Nat | doc "Size of the Weston cursor, in pixels." | default = 16,
       cursor_theme | String | doc "Name of the cursor theme used by Weston." | default = "Bibata-Modern-Classic",

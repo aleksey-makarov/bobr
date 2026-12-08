@@ -1,10 +1,9 @@
 let Module = import "../lib/module.ncl" in
-let { FromProfile, Option } = import "../lib/option.ncl" in
+let { Option } = import "../lib/option.ncl" in
 let system = import "system.ncl" in
 let firewall = import "firewall.ncl" in
 (system & firewall & {
   Schema.networking
-    | FromProfile
     | Option {
       interface | String | doc "Name of the guest interface managed by systemd-networkd." | default = "eth0",
       dhcp | Bool | doc "Obtain network configuration using DHCP." | default = true,

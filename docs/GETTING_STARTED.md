@@ -37,26 +37,24 @@ bobr-config --generate ./bobr.ncl
 bobr ./request.json
 ```
 
-`bobr-config` saves values in `bobr.values.toml`, alongside `bobr.ncl`. Its working
+`bobr-config` saves values in `bobr.values.ncl`, alongside `bobr.ncl`. Its working
 directory defaults to the current directory and identifies the store. Set
 `bobr.build.goals` to an ordered array of package-set attributes. It defaults to
 `["gzip_src"]` to fetch one source archive. Bobr puts the latest run's logs
 under `logs/latest`. You can reuse the same request for subsequent runs.
 
-The examples below show values as TOML. Enter them in the editor or update the
-corresponding tables in `bobr.values.toml`. Keep the `[meta]` table initialized
-by `bobr-config`.
+Enter the values below in the editor or add the fields to the record in
+`bobr.values.ncl`. Keep the `meta` fields initialized by `bobr-config`.
 
 ## Build and boot a QEMU system
 
 Select the boot artifacts and read prebuilt objects from the public repository:
 
-```toml
-[bobr.build]
-goals = ["qemu_image", "initrd", "linux_bzimage"]
-
-[bobr.repositories]
-read = ["public"]
+```nickel
+{
+  bobr.build.goals = ["qemu_image", "initrd", "linux_bzimage"],
+  bobr.repositories.read = ["public"],
+}
 ```
 
 ```sh
@@ -79,12 +77,11 @@ for `/home`. Changes elsewhere are discarded on reboot.
 
 Select the GNOME image for both the build and the runner:
 
-```toml
-[bobr.build]
-goals = ["qemu_gnome_image", "initrd", "linux_bzimage"]
-
-[bobr.qemu]
-image = "gnome"
+```nickel
+{
+  bobr.build.goals = ["qemu_gnome_image", "initrd", "linux_bzimage"],
+  bobr.qemu.image = "gnome",
+}
 ```
 
 Generate, build, and run `./run-qemu.sh` as before. The desktop opens in
@@ -152,20 +149,18 @@ Set up a second store beside the store where you built `gzip`. Create
 `bobr.ncl` and link to the same `bobr-recipes` checkout there. Set the following
 values in the new store, substituting the name of the previous directory:
 
-```toml
-[bobr.build]
-goals = ["gzip"]
-
-[bobr.repositories]
-read = ["previous"]
-
-[bobr.repositories.providers.previous]
-mappings = true
-content = true
-
-[bobr.repositories.providers.previous.local]
-store = "../bobr-store"
-transfer = "hardlink"
+```nickel
+{
+  bobr.build.goals = ["gzip"],
+  bobr.repositories = {
+    read = ["previous"],
+    providers.previous = {
+      mappings = true,
+      content = true,
+      local = { store = "../bobr-store", transfer = "hardlink" },
+    },
+  },
+}
 ```
 
 ```sh
@@ -457,15 +452,12 @@ by the recipes.
 Set up a new store with its own `bobr.ncl` and `bobr-recipes`. Choose the
 `world` goal and enable the public repository for content only:
 
-```toml
-[bobr.build]
-goals = ["world"]
-
-[bobr.repositories]
-read = ["public"]
-
-[bobr.repositories.providers.public]
-mappings = false
+```nickel
+{
+  bobr.build.goals = ["world"],
+  bobr.repositories.read = ["public"],
+  bobr.repositories.providers.public.mappings = false,
+}
 ```
 
 The repository supplies content whose hash is already known, such as source

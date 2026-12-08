@@ -75,7 +75,7 @@ let Module = import "bobr-recipes/config/lib/module.ncl" in
 } | Module
 ```
 
-`evaluate` receives the values from `bobr.values.toml` and returns the
+`evaluate` receives the record from `bobr.values.ncl` and returns the
 configuration and the generated outputs. The `meta` section holds the launch
 paths. Build, repository, publication, and QEMU settings live under `bobr`.
 `request.json` lowers one shared DAG
@@ -89,24 +89,24 @@ See [Getting Started](./GETTING_STARTED.md#configure-a-request) for the commands
 `potato` presets enable both capabilities. Add local or remote providers by
 name under `bobr.repositories.providers`. For example:
 
-```toml
-[bobr.repositories]
-read = ["previous", "team"]
-
-[bobr.repositories.providers.previous]
-mappings = true
-content = true
-
-[bobr.repositories.providers.previous.local]
-store = "../bobr-store.previous"
-transfer = "hardlink"
-
-[bobr.repositories.providers.team]
-content = true
-
-[bobr.repositories.providers.team.remote]
-master_url = "https://repo.example/bobr/master"
-trusted_keys = ["keys/team.pem"]
+```nickel
+{
+  bobr.repositories = {
+    read = ["previous", "team"],
+    providers.previous = {
+      mappings = true,
+      content = true,
+      local = { store = "../bobr-store.previous", transfer = "hardlink" },
+    },
+    providers.team = {
+      content = true,
+      remote = {
+        master_url = "https://repo.example/bobr/master",
+        trusted_keys = ["keys/team.pem"],
+      },
+    },
+  },
+}
 ```
 
 `mappings` enables authoritative `BuildKey` and `ReuseKey` lookup. `content`

@@ -70,9 +70,7 @@ fn generate(config: &Config) -> Result<Vec<PathBuf>, String> {
         spinner.set_message(GENERATING);
         spinner.enable_steady_tick(Duration::from_millis(100));
     }
-    let result = config
-        .load()
-        .and_then(|definitions| config.save_and_generate(&definitions, false));
+    let result = config.generate_saved();
     spinner.finish_and_clear();
     result
 }

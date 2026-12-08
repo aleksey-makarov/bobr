@@ -1,16 +1,16 @@
-use nickel_lang_core::cache::InputFormat;
 use nickel_lang_core::error::Error;
 use nickel_lang_core::error::report::{ColorOpt, report_as_str};
-use nickel_lang_core::eval::value::NickelValue;
+use nickel_lang_core::eval::value::{NickelValue, ValueContentRef, ValueContentRefMut};
 use nickel_lang_core::eval::{Closure, cache::CacheImpl};
+use nickel_lang_core::identifier::LocIdent;
+use nickel_lang_core::pretty::{Allocator, Pretty};
 use nickel_lang_core::program::{Program, ProgramBuilder};
 use nickel_lang_core::serialize::{self, ExportFormat};
-use nickel_lang_core::term::{BinaryOp, MergePriority, RuntimeContract, UnaryOp, make};
+use nickel_lang_core::term::record::RecordData;
+use nickel_lang_core::term::{MergePriority, RuntimeContract, UnaryOp, make};
 use nickel_lang_core::typ::{Type, TypeF};
 use serde::Deserialize;
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
@@ -32,7 +32,43 @@ pub(crate) enum Node {
 
 pub(crate) struct OptionSpec {
     pub(crate) description: String,
-    pub(crate) value: Value,
+    pub(crate) value: EditValue,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum EditValue {
+    Bool(bool),
+    String(String),
+    Nickel(String),
+}
+
+impl EditValue {
+    pub(crate) fn from_nickel(value: &NickelValue) -> Self {
+        if let Some(value) = value.as_bool() {
+            Self::Bool(value)
+        } else if let Some(value) = value.as_string() {
+            Self::String(value.as_str().to_owned())
+        } else {
+            // Text inputs occupy one line.
+            let allocator = Allocator::default();
+            let mut text = String::new();
+            value
+                .pretty(&allocator)
+                .render_fmt(usize::MAX, &mut text)
+                .unwrap();
+            Self::Nickel(text)
+        }
+    }
+
+    pub(crate) fn into_nickel(self) -> Result<NickelValue, String> {
+        match self {
+            Self::Bool(value) => Ok(NickelValue::bool_value_posless(value)),
+            Self::String(value) => Ok(NickelValue::string_posless(value)),
+            Self::Nickel(source) => read_data(build_program(
+                ProgramBuilder::new().add_source_string(source, "<value>"),
+            )?),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -58,49 +94,44 @@ impl Config {
             None => launch_dir,
         };
         Ok(Self {
-            values: entry.with_extension("values.toml"),
+            values: entry.with_extension("values.ncl"),
             entry,
             work_dir,
         })
     }
 
-    fn invocation(
-        &self,
-        definitions: &Value,
-        expression: &str,
-    ) -> Result<Program<CacheImpl>, String> {
+    fn invocation(&self, profile: &str, expression: &str) -> Result<Program<CacheImpl>, String> {
         let source = format!(
             "let runtime = ({RUNTIME}) in
-             let result = (import {entry}).evaluate {profile}
+             let result = (import {entry}).evaluate ({profile})
              in {expression}",
             entry = nickel_path(&self.entry)?,
-            profile = nickel_literal(definitions),
         );
         build_program(ProgramBuilder::new().add_source_string(source, "<source>"))
     }
 
-    pub(crate) fn load(&self) -> Result<Value, String> {
+    pub(crate) fn load(&self) -> Result<NickelValue, String> {
         let mut definitions = match fs::metadata(&self.values) {
-            Ok(_) => {
-                let program = build_program(ProgramBuilder::new().add_path(&self.values))?;
-                parse_json(&export(program, ExportFormat::Json)?)?
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
+            Ok(_) => read_data(build_program(ProgramBuilder::new().add_path(&self.values))?)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => NickelValue::empty_record(),
             Err(error) => return Err(format!("{}: {error}", self.values.display())),
         };
-        let meta = definitions
-            .as_object_mut()
-            .ok_or("Expected a profile record")?
-            .entry("meta")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .ok_or("Expected a record for profile meta")?;
+        if definitions.as_record().is_none() {
+            return Err("Expected a profile record".to_owned());
+        }
+        let mut meta = record_field(&definitions, "meta")
+            .cloned()
+            .unwrap_or_else(NickelValue::empty_record);
+        if meta.as_record().is_none() {
+            return Err("Expected a record for profile meta".to_owned());
+        }
         let mut changed = false;
         for (name, path) in [("work_dir", &self.work_dir), ("entry_path", &self.entry)] {
-            if !meta.contains_key(name) {
-                meta.insert(
-                    name.to_owned(),
-                    Value::String(path_string(path)?.to_owned()),
+            if record_field(&meta, name).is_none() {
+                set_record_field(
+                    &mut meta,
+                    name,
+                    Some(NickelValue::string_posless(path_string(path)?)),
                 );
                 changed = true;
             }
@@ -120,7 +151,8 @@ impl Config {
                     profile.display()
                 ));
             }
-            let (path, temporary) = stage(profile_output(profile, &definitions)?)?;
+            set_record_field(&mut definitions, "meta", Some(meta));
+            let (path, temporary) = stage(profile_output(profile, &definitions.to_string()))?;
             temporary
                 .persist(&path)
                 .map_err(|error| format!("{}: {}", path.display(), error.error))?;
@@ -128,8 +160,8 @@ impl Config {
         Ok(definitions)
     }
 
-    pub(crate) fn evaluate(&self, definitions: &Value) -> Result<Options, String> {
-        let mut program = self.invocation(definitions, "result.config")?;
+    pub(crate) fn evaluate(&self, profile: &str) -> Result<Options, String> {
+        let mut program = self.invocation(profile, "result.config")?;
         let config = program
             .eval()
             .map_err(|error| nickel_error(&program, error))?;
@@ -138,11 +170,11 @@ impl Config {
 
     pub(crate) fn save_and_generate(
         &self,
-        definitions: &Value,
+        profile_source: &str,
         profile_changed: bool,
     ) -> Result<Vec<PathBuf>, String> {
         let outputs: Vec<Output> = serde_json::from_str(&export(
-            self.invocation(definitions, "runtime.plan result")?,
+            self.invocation(profile_source, "runtime.plan result")?,
             ExportFormat::Json,
         )?)
         .map_err(|error| error.to_string())?;
@@ -167,7 +199,7 @@ impl Config {
             ));
         }
         if profile_changed {
-            files.push(profile_output(profile, definitions)?);
+            files.push(profile_output(profile, profile_source));
         }
 
         let staged = files
@@ -191,6 +223,11 @@ impl Config {
             written.push(path);
         }
         Ok(written)
+    }
+
+    pub(crate) fn generate_saved(&self) -> Result<Vec<PathBuf>, String> {
+        self.load()?;
+        self.save_and_generate(&format!("import {}", nickel_path(&self.values)?), false)
     }
 }
 
@@ -315,26 +352,92 @@ fn is_optional_record(
     Ok(false)
 }
 
-fn option_value(program: &mut Program<CacheImpl>, value: NickelValue) -> Result<Value, String> {
-    // Force and serialize this value in the VM that holds its bindings.
-    let expression = make::op2(
-        BinaryOp::Serialize,
-        NickelValue::enum_tag_posless("Json"),
-        make::op1(
-            UnaryOp::Force {
-                ignore_not_exported: true,
-            },
-            value,
-        ),
+fn option_value(program: &mut Program<CacheImpl>, value: NickelValue) -> Result<EditValue, String> {
+    let expression = make::op1(
+        UnaryOp::Force {
+            ignore_not_exported: true,
+        },
+        value,
     );
-    let json = program
+    let value = program
         .eval_closure(expression.into())
         .map_err(|error| nickel_error(program, error.into()))?;
-    parse_json(
-        json.as_string()
-            .expect("Nickel serializer returns a string")
-            .as_str(),
-    )
+    Ok(EditValue::from_nickel(&plain_data(&value)?))
+}
+
+fn read_data(mut program: Program<CacheImpl>) -> Result<NickelValue, String> {
+    let value = program
+        .eval_full_for_export()
+        .map_err(|error| nickel_error(&program, error))?;
+    plain_data(&value)
+}
+
+// Keep evaluated data, dropping field annotations and references to the evaluator.
+fn plain_data(value: &NickelValue) -> Result<NickelValue, String> {
+    match value.content_ref() {
+        ValueContentRef::Record(record) => {
+            let mut fields = RecordData::default();
+            if let Some(record) = record.into_opt() {
+                for (name, field) in &record.fields {
+                    if let Some(value) = &field.value {
+                        fields.fields.insert(*name, plain_data(value)?.into());
+                    }
+                }
+            }
+            Ok(NickelValue::record_posless(fields))
+        }
+        ValueContentRef::Array(array) => {
+            let items = array
+                .into_opt()
+                .into_iter()
+                .flat_map(|array| array.array.iter())
+                .map(plain_data)
+                .collect::<Result<_, _>>()?;
+            Ok(NickelValue::array_posless(items, Vec::new()))
+        }
+        ValueContentRef::EnumVariant(variant) => {
+            let arg = variant.arg.as_ref().map(plain_data).transpose()?;
+            Ok(NickelValue::enum_variant_posless(variant.tag, arg))
+        }
+        ValueContentRef::Thunk(thunk) => plain_data(&thunk.get_owned().value),
+        ValueContentRef::Null
+        | ValueContentRef::Bool(_)
+        | ValueContentRef::Number(_)
+        | ValueContentRef::String(_) => Ok(value.clone()),
+        _ => Err("Expected a Nickel data value".to_owned()),
+    }
+}
+
+pub(crate) fn record_field<'a>(value: &'a NickelValue, name: &str) -> Option<&'a NickelValue> {
+    let name = LocIdent::from(name);
+    value
+        .as_record()?
+        .into_opt()?
+        .fields
+        .get(&name)?
+        .value
+        .as_ref()
+}
+
+pub(crate) fn set_record_field(record: &mut NickelValue, name: &str, value: Option<NickelValue>) {
+    let ValueContentRefMut::Record(fields) = record.content_make_mut() else {
+        unreachable!("profile updates always target a record");
+    };
+    let name = LocIdent::from(name);
+    if let Some(fields) = fields.into_opt() {
+        if let Some(value) = value {
+            fields.fields.insert(name, value.into());
+        } else {
+            fields.fields.shift_remove(&name);
+            if fields.fields.is_empty() {
+                *record = NickelValue::empty_record();
+            }
+        }
+    } else if let Some(value) = value {
+        let mut fields = RecordData::default();
+        fields.fields.insert(name, value.into());
+        *record = NickelValue::record_posless(fields);
+    }
 }
 
 fn destination(path: &Path) -> Result<PathBuf, String> {
@@ -368,17 +471,12 @@ fn destination(path: &Path) -> Result<PathBuf, String> {
     Err(format!("Cannot resolve path: {}", path.display()))
 }
 
-fn profile_output(path: PathBuf, definitions: &Value) -> Result<Output, String> {
-    let program = build_program(ProgramBuilder::new().add_source_with_format(
-        io::Cursor::new(definitions.to_string()),
-        "<profile>",
-        InputFormat::Json,
-    ))?;
-    Ok(Output {
+fn profile_output(path: PathBuf, profile: &str) -> Output {
+    Output {
         path,
-        content: export(program, ExportFormat::Toml)?,
+        content: format!("{profile}\n"),
         executable: false,
-    })
+    }
 }
 
 fn stage(output: Output) -> Result<(PathBuf, tempfile::NamedTempFile), String> {
@@ -402,52 +500,13 @@ fn stage(output: Output) -> Result<(PathBuf, tempfile::NamedTempFile), String> {
     Ok((output.path, temporary))
 }
 
-fn parse_json(text: &str) -> Result<Value, String> {
-    serde_json::from_str(text).map_err(|error| error.to_string())
-}
-
-// The compiler prepares literal records and arrays for recursive merges.
-fn nickel_literal(value: &Value) -> String {
-    match value {
-        Value::String(text) => nickel_string(text),
-        Value::Array(items) => {
-            let items: Vec<_> = items.iter().map(nickel_literal).collect();
-            format!("[{}]", items.join(", "))
-        }
-        Value::Object(fields) => {
-            let fields: Vec<_> = fields
-                .iter()
-                .map(|(key, value)| format!("{} = {}", nickel_string(key), nickel_literal(value)))
-                .collect();
-            format!("{{{}}}", fields.join(", "))
-        }
-        _ => value.to_string(),
-    }
-}
-
 fn nickel_path(path: &Path) -> Result<String, String> {
-    path_string(path).map(nickel_string)
+    Ok(NickelValue::string_posless(path_string(path)?).to_string())
 }
 
 fn path_string(path: &Path) -> Result<&str, String> {
     path.to_str()
         .ok_or_else(|| format!("path is not UTF-8: {}", path.display()))
-}
-
-fn nickel_string(value: &str) -> String {
-    let mut literal = String::from("\"");
-    for character in value.chars() {
-        match character {
-            '"' | '\\' | '%' => {
-                literal.push('\\');
-                literal.push(character);
-            }
-            c if c.is_ascii_control() => write!(literal, "\\x{:02x}", c as u8).unwrap(),
-            c => literal.push(c),
-        }
-    }
-    literal.push('"');
-    literal
 }
 
 fn nickel_error(program: &Program<CacheImpl>, error: Error) -> String {
@@ -481,6 +540,7 @@ fn export(mut program: Program<CacheImpl>, format: ExportFormat) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
 
     #[test]
     fn generation_sets_execute_permission_only_when_requested() {
@@ -514,9 +574,7 @@ mod tests {
         fs::write(&request, "{}").unwrap();
         fs::set_permissions(&request, fs::Permissions::from_mode(0o700)).unwrap();
 
-        config
-            .save_and_generate(&config.load().unwrap(), false)
-            .unwrap();
+        config.generate_saved().unwrap();
 
         let execute_bits = |path| fs::metadata(path).unwrap().permissions().mode() & 0o111;
         assert_eq!(execute_bits(directory.path().join("script.sh")), 0o100);
@@ -531,22 +589,57 @@ mod tests {
         let work_dir = directory.path().join("build");
         let config = Config::new(&entry, Some(&work_dir)).unwrap();
         let initial = config.load().unwrap();
+        let meta = record_field(&initial, "meta").unwrap();
         assert_eq!(
-            initial["meta"],
-            json!({ "work_dir": work_dir, "entry_path": entry })
+            record_field(meta, "work_dir")
+                .unwrap()
+                .as_string()
+                .unwrap()
+                .as_str(),
+            path_string(&work_dir).unwrap()
+        );
+        assert_eq!(
+            record_field(meta, "entry_path")
+                .unwrap()
+                .as_string()
+                .unwrap()
+                .as_str(),
+            path_string(&entry).unwrap()
         );
 
         fs::write(
             &config.values,
-            "[meta]\nwork_dir = \"/saved\"\n[settings]\nname = \"guest\"\n",
+            r#"{ meta.work_dir = "/saved", settings.name = "guest", settings.option = 'Some "None" }"#,
         )
         .unwrap();
         let completed = config.load().unwrap();
+        let meta = record_field(&completed, "meta").unwrap();
         assert_eq!(
-            completed["meta"],
-            json!({ "work_dir": "/saved", "entry_path": entry })
+            record_field(meta, "work_dir")
+                .unwrap()
+                .as_string()
+                .unwrap()
+                .as_str(),
+            "/saved"
         );
-        assert_eq!(completed["settings"], json!({ "name": "guest" }));
+        assert_eq!(
+            record_field(meta, "entry_path")
+                .unwrap()
+                .as_string()
+                .unwrap()
+                .as_str(),
+            path_string(&entry).unwrap()
+        );
+        let settings = record_field(&completed, "settings").unwrap();
+        let option = record_field(settings, "option")
+            .unwrap()
+            .as_enum_variant()
+            .unwrap();
+        assert_eq!(option.tag.label(), "Some");
+        assert_eq!(
+            option.arg.as_ref().unwrap().as_string().unwrap().as_str(),
+            "None"
+        );
 
         let saved = format!(
             "# Keep this comment\n{}",
@@ -568,7 +661,9 @@ mod tests {
             let Schema = {
               meta,
               settings.hosts | Array String | doc "Additional hosts." | default = ["localhost"],
-              settings.files | { _ : String } | default = {},
+              settings.files | { _ : String } | default = {
+                output = "example." ++ "org",
+              },
               internal | not_exported,
               generated | Number,
             } in
@@ -585,8 +680,10 @@ mod tests {
         )
         .unwrap();
         let config = Config::new(&entry, None).unwrap();
-        fs::write(&config.values, "[settings]\nhosts = [\"example.org\"]\n").unwrap();
-        let options = config.evaluate(&config.load().unwrap()).unwrap();
+        fs::write(&config.values, r#"{ settings.hosts = ["example.org"] }"#).unwrap();
+        let options = config
+            .evaluate(&config.load().unwrap().to_string())
+            .unwrap();
 
         assert_eq!(options.keys().collect::<Vec<_>>(), ["meta", "settings"]);
         let Node::Section(settings) = options["settings"].as_ref() else {
@@ -596,11 +693,24 @@ mod tests {
             panic!("hosts should be an array input");
         };
         assert_eq!(hosts.description, "Additional hosts.");
-        assert_eq!(hosts.value, json!(["example.org"]));
+        assert_eq!(
+            hosts.value.clone().into_nickel().unwrap(),
+            EditValue::Nickel(r#"["example.org"]"#.into())
+                .into_nickel()
+                .unwrap()
+        );
         let Node::Option(files) = settings["files"].as_ref() else {
             panic!("files should be a dictionary input");
         };
-        assert_eq!(files.value, json!({}));
+        let files = files.value.clone().into_nickel().unwrap();
+        assert_eq!(
+            record_field(&files, "output")
+                .unwrap()
+                .as_string()
+                .unwrap()
+                .as_str(),
+            "example.org",
+        );
     }
 
     #[test]
@@ -612,14 +722,17 @@ mod tests {
 
         let configuration = Config::new(&entry, Some(directory.path())).unwrap();
         let mut definitions = configuration.load().unwrap();
-        let options = configuration.evaluate(&definitions).unwrap();
+        let options = configuration.evaluate(&definitions.to_string()).unwrap();
         assert!(matches!(
             options["openssh"].as_ref(),
             Node::OptionalRecord { children: None, .. }
         ));
 
-        definitions["openssh"] = json!({ "ports": [2222] });
-        let options = configuration.evaluate(&definitions).unwrap();
+        let openssh = EditValue::Nickel("'Some { ports = [2222] }".into())
+            .into_nickel()
+            .unwrap();
+        set_record_field(&mut definitions, "openssh", Some(openssh));
+        let options = configuration.evaluate(&definitions.to_string()).unwrap();
         let Node::OptionalRecord {
             children: Some(fields),
             ..
@@ -630,15 +743,17 @@ mod tests {
         let Node::Option(open_firewall) = fields["open_firewall"].as_ref() else {
             panic!("OpenSSH firewall setting should be editable");
         };
-        assert_eq!(open_firewall.value, json!(true));
+        assert_eq!(open_firewall.value, EditValue::Bool(true));
 
-        configuration.save_and_generate(&definitions, true).unwrap();
+        configuration
+            .save_and_generate(&definitions.to_string(), true)
+            .unwrap();
         assert_eq!(configuration.load().unwrap(), definitions);
         let machine = directory.path().join("machine.json");
         let sshd_config = directory.path().join("etc/ssh/sshd_config");
         let generated = fs::read_to_string(&machine).unwrap();
         assert_eq!(
-            parse_json(&generated).unwrap()["openssh"],
+            serde_json::from_str::<Value>(&generated).unwrap()["openssh"],
             json!({ "open_firewall": true, "ports": [2222] }),
         );
         assert!(
@@ -647,16 +762,25 @@ mod tests {
                 .starts_with("Port 2222\n")
         );
 
-        definitions["openssh"] = json!(false);
-        let options = configuration.evaluate(&definitions).unwrap();
+        set_record_field(
+            &mut definitions,
+            "openssh",
+            Some(NickelValue::enum_tag_posless("None")),
+        );
+        let options = configuration.evaluate(&definitions.to_string()).unwrap();
         assert!(matches!(
             options["openssh"].as_ref(),
             Node::OptionalRecord { children: None, .. }
         ));
-        let written = configuration.save_and_generate(&definitions, true).unwrap();
+        let written = configuration
+            .save_and_generate(&definitions.to_string(), true)
+            .unwrap();
         assert!(!written.contains(&sshd_config));
         assert_eq!(configuration.load().unwrap(), definitions);
         let generated = fs::read_to_string(&machine).unwrap();
-        assert_eq!(parse_json(&generated).unwrap()["openssh"], Value::Null);
+        assert_eq!(
+            serde_json::from_str::<Value>(&generated).unwrap()["openssh"],
+            Value::Null
+        );
     }
 }

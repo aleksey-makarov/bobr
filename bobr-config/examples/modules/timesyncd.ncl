@@ -1,9 +1,8 @@
 let Module = import "../lib/module.ncl" in
-let { FromProfile, Option } = import "../lib/option.ncl" in
+let { Option } = import "../lib/option.ncl" in
 let networking = import "networking.ncl" in
 (networking & {
   Schema.timesyncd
-    | FromProfile
     | Option {
       servers | Array String | doc "NTP servers used by systemd-timesyncd." | default = ["pool.ntp.org"],
     }

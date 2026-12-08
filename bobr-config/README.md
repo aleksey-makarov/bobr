@@ -9,8 +9,9 @@ mismatches before writing.
 
 Run `bobr-config [--work-dir DIR] project.ncl` to edit a configuration.
 **Save and generate** writes the project's output files and saves edits to
-the sibling `project.values.toml` when its values change. Reset removes an
+the sibling `project.values.ncl` when its values change. Reset removes an
 explicit value for fields other than the two required launch paths.
+The profile is a Nickel record. Saving rewrites it with Nickel's formatter.
 
 Run `bobr-config --generate [--work-dir DIR] project.ncl` to generate using
 saved values and defaults. The source checkout also supplies
@@ -55,15 +56,14 @@ Output = { path, format, content, executable? }
   Use `| default` for values that a profile can override.
 - The editor shows the saved value or the value from `config`. It edits
   booleans, numbers, strings, arrays, and dictionaries with a Nickel
-  dictionary contract. Editable values must round-trip through TOML.
-- Use `field | FromProfile | Option T` from `lib/option.ncl` for an editable
+  dictionary contract. Enter compound values using Nickel syntax.
+- Use `field | Option T` from `lib/option.ncl` for an editable
   optional record. The editor shows a **Set** checkbox and expands the record
   when checked. Use `'None` or `'Some {}` for the option's default, with
   defaults for needed fields in the payload contract.
-- The profile uses `false` for an explicitly unset option and a table for a
-  set option. An empty table enables the option with its defaults. The
-  `FromProfile` contract converts these forms to Nickel variants after
-  merging. Reset removes the selected override.
+- The profile uses `'None` for an explicitly unset option and `'Some { ... }`
+  for a set option. `'Some {}` enables the option with its defaults. Reset
+  removes the selected override.
 - `outputs` describes the files to generate. The project supplies an
   absolute `path` for each file. The generator creates missing parent
   directories and evaluates `content` at generation time. Format `text`
