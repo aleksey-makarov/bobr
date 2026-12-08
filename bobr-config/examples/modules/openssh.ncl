@@ -7,7 +7,9 @@ let Port = import "port-type.ncl" in
   Schema.openssh
     | Option {
       open_firewall | Bool | doc "Allow incoming connections to the OpenSSH server through the firewall." | default = true,
-      ports | Array Port | doc "TCP ports on which the OpenSSH server listens." | default = [22],
+      ports | Array {
+        port | Port | doc "Port number." | default = 22,
+      } | doc "TCP ports on which the OpenSSH server listens." | default = [{}],
     }
     | doc "Enable the OpenSSH server in the guest."
     | default = 'None,
@@ -21,7 +23,7 @@ let Port = import "port-type.ncl" in
         "etc/ssh/sshd_config" =
           let port_lines =
             ssh.ports
-            |> std.array.map (fun port => "Port %{std.to_string port}\n")
+            |> std.array.map (fun { port } => "Port %{std.to_string port}\n")
             |> std.string.join ""
           in
           port_lines ++ "PasswordAuthentication no\nPermitRootLogin no\n",
@@ -31,6 +33,6 @@ let Port = import "port-type.ncl" in
 
   config.firewall.tcp_ports_contributions.openssh = config.openssh |> match {
     'None => [],
-    'Some ssh => if ssh.open_firewall then ssh.ports else [],
+    'Some ssh => if ssh.open_firewall then std.array.map (fun { port } => port) ssh.ports else [],
   },
 }) | Module

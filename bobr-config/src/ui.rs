@@ -1,7 +1,9 @@
 mod terminal;
 
 use crate::GENERATING;
-use crate::config::{Config, EditValue, Node, OptionSpec, Options, record_field, set_record_field};
+use crate::config::{
+    Config, EditValue, Node, OptionSpec, Options, read_editor_data, record_field, set_record_field,
+};
 use cursive::align::HAlign;
 use cursive::event::{Event, EventResult, EventTrigger, Key};
 use cursive::theme::{BorderStyle, Color, ColorStyle, Effect, PaletteColor};
@@ -30,17 +32,15 @@ struct Row {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-enum PathPart {
+enum PathKey {
     Field(String),
-    OptionalRecord(String),
+    Index(usize),
 }
 
-impl PathPart {
-    fn field_name(&self) -> &str {
-        match self {
-            Self::Field(name) | Self::OptionalRecord(name) => name,
-        }
-    }
+#[derive(Clone)]
+struct PathPart {
+    key: PathKey,
+    optional: bool,
 }
 
 struct Session {
@@ -72,18 +72,24 @@ fn optional_payload(value: &NickelValue) -> Option<&NickelValue> {
     }
 }
 
-fn child_record<'a>(record: &'a NickelValue, part: &PathPart) -> Option<&'a NickelValue> {
-    let value = record_field(record, part.field_name())?;
-    match part {
-        PathPart::Field(_) => Some(value),
-        PathPart::OptionalRecord(_) => optional_payload(value),
+fn field_or_item<'a>(record: &'a NickelValue, key: &PathKey) -> Option<&'a NickelValue> {
+    match key {
+        PathKey::Field(name) => record_field(record, name),
+        PathKey::Index(index) => record.as_array()?.into_opt()?.array.get(*index),
     }
 }
 
 fn lookup<'a>(record: &'a NickelValue, path: &[PathPart]) -> Option<&'a NickelValue> {
     let (last, parents) = path.split_last()?;
-    let parent = parents.iter().try_fold(record, child_record)?;
-    record_field(parent, last.field_name())
+    let parent = parents.iter().try_fold(record, |record, part| {
+        let value = field_or_item(record, &part.key)?;
+        if part.optional {
+            optional_payload(value)
+        } else {
+            Some(value)
+        }
+    })?;
+    field_or_item(parent, &last.key)
 }
 
 fn some(value: NickelValue) -> NickelValue {
@@ -95,50 +101,141 @@ fn update(record: &mut NickelValue, path: &[PathPart], definition: Option<Nickel
     let replacement = if rest.is_empty() {
         definition
     } else {
-        let existing = child_record(record, part);
+        let existing = field_or_item(record, &part.key).and_then(|value| {
+            if part.optional {
+                optional_payload(value)
+            } else {
+                Some(value)
+            }
+        });
         if existing.is_none() && definition.is_none() {
             return;
         }
         let mut child = existing.cloned().unwrap_or_else(NickelValue::empty_record);
         update(&mut child, rest, definition);
-        match part {
-            PathPart::OptionalRecord(_) => Some(some(child)),
-            PathPart::Field(_) if child.as_record().is_some_and(|fields| fields.is_empty()) => None,
-            PathPart::Field(_) => Some(child),
+        if part.optional {
+            Some(some(child))
+        } else if matches!(part.key, PathKey::Field(_))
+            && child.as_record().is_some_and(|fields| fields.is_empty())
+        {
+            None
+        } else {
+            Some(child)
         }
     };
-    set_record_field(record, part.field_name(), replacement);
+    match &part.key {
+        PathKey::Field(name) => set_record_field(record, name, replacement),
+        PathKey::Index(index) => {
+            let mut items = array_items(record);
+            items[*index] = replacement.expect("array items are edited or removed from the array");
+            *record = array_value(items);
+        }
+    }
+}
+
+fn array_items(value: &NickelValue) -> Vec<NickelValue> {
+    value
+        .as_array()
+        .expect("expected an array")
+        .into_opt()
+        .into_iter()
+        .flat_map(|data| data.array.iter().cloned())
+        .collect()
+}
+
+fn array_value(items: Vec<NickelValue>) -> NickelValue {
+    NickelValue::array_posless(items.into_iter().collect(), Vec::new())
+}
+
+fn option_at<'a>(options: &'a Options, path: &[PathPart]) -> Option<&'a Node> {
+    let (first, rest) = path.split_first()?;
+    let PathKey::Field(name) = &first.key else {
+        return None;
+    };
+    rest.iter()
+        .try_fold(options.get(name)?.as_ref(), |node, part| {
+            match (node, &part.key) {
+                (
+                    Node::Section(children)
+                    | Node::OptionalRecord {
+                        children: Some(children),
+                        ..
+                    },
+                    PathKey::Field(name),
+                ) => children.get(name).map(Arc::as_ref),
+                (Node::Array(array), PathKey::Index(index)) => {
+                    array.children.get(*index).map(Arc::as_ref)
+                }
+                _ => None,
+            }
+        })
+}
+
+fn update_profile(
+    profile: &mut NickelValue,
+    options: &Options,
+    path: &[PathPart],
+    value: Option<NickelValue>,
+) -> Result<(), String> {
+    for (depth, part) in path.iter().enumerate() {
+        if matches!(part.key, PathKey::Index(_)) && lookup(profile, &path[..depth]).is_none() {
+            let Some(Node::Array(array)) = option_at(options, &path[..depth]) else {
+                unreachable!("array index must have an array parent");
+            };
+            update(
+                profile,
+                &path[..depth],
+                Some(read_editor_data(array.value.clone())?),
+            );
+        }
+    }
+    update(profile, path, value);
+    Ok(())
 }
 
 fn append_rows(rows: &mut Vec<Row>, options: &Options, path: &[PathPart]) {
     for (name, node) in options {
-        let mut child = path.to_vec();
-        child.push(match node.as_ref() {
-            Node::OptionalRecord { .. } => PathPart::OptionalRecord(name.clone()),
-            _ => PathPart::Field(name.clone()),
-        });
-        rows.push(Row {
-            path: child.clone(),
-            node: Arc::clone(node),
-        });
-        match node.as_ref() {
-            Node::Section(children)
-            | Node::OptionalRecord {
-                children: Some(children),
-                ..
-            } => append_rows(rows, children, &child),
-            _ => (),
+        append_row(rows, path, PathKey::Field(name.clone()), node);
+    }
+}
+
+fn append_row(rows: &mut Vec<Row>, path: &[PathPart], key: PathKey, node: &Arc<Node>) {
+    let mut child = path.to_vec();
+    child.push(PathPart {
+        key,
+        optional: matches!(node.as_ref(), Node::OptionalRecord { .. }),
+    });
+    rows.push(Row {
+        path: child.clone(),
+        node: Arc::clone(node),
+    });
+    match node.as_ref() {
+        Node::Section(children)
+        | Node::OptionalRecord {
+            children: Some(children),
+            ..
+        } => append_rows(rows, children, &child),
+        Node::Array(array) => {
+            for (index, item) in array.children.iter().enumerate() {
+                append_row(rows, &child, PathKey::Index(index), item);
+            }
         }
+        _ => (),
     }
 }
 
 fn row_label(row: &Row, width: usize) -> StyledString {
     let (name, parents) = row.path.split_last().expect("option path is nonempty");
-    let name = format!("{}{}", "  ".repeat(parents.len()), name.field_name());
+    let indent = "  ".repeat(parents.len());
+    let name = match &name.key {
+        PathKey::Field(name) => format!("{indent}{name}"),
+        PathKey::Index(index) => format!("{indent}{index}"),
+    };
     let description = match row.node.as_ref() {
         Node::Section(_) => return StyledString::styled(name, Effect::Bold),
         Node::Option(spec) => &spec.description,
         Node::OptionalRecord { description, .. } => description,
+        Node::Array(array) => &array.description,
     };
 
     let mut label = StyledString::plain(name);
@@ -165,16 +262,19 @@ fn selected(siv: &mut Cursive) -> Option<Arc<Row>> {
 
 fn input_value(state: &Session, path: &[PathPart], option: &OptionSpec) -> EditValue {
     lookup(&state.definitions, path)
-        .map(EditValue::from_nickel)
+        .and_then(EditValue::from_nickel)
         .unwrap_or_else(|| option.value.clone())
 }
 
 fn describe(siv: &mut Cursive, row: Option<&Row>) {
     let mut details = LinearLayout::vertical();
     if let Some(row) = row {
-        if matches!(row.node.as_ref(), Node::Section(_)) {
-            details.add_child(TextView::new("Select an option in this section."));
-        } else {
+        let is_section = matches!(row.node.as_ref(), Node::Section(_));
+        let item_index = match row.path.last().map(|part| &part.key) {
+            Some(PathKey::Index(index)) => Some(*index),
+            _ => None,
+        };
+        if !is_section || item_index.is_some() {
             let state = siv.user_data::<Session>().unwrap();
             let origin = if lookup(&state.definitions, &row.path).is_some() {
                 "User value"
@@ -182,6 +282,7 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
                 "Default"
             };
             details.add_child(TextView::new(format!("\n{origin}")).no_wrap());
+            let mut actions = LinearLayout::horizontal();
             match row.node.as_ref() {
                 Node::OptionalRecord { children, .. } => {
                     let checked = children.is_some();
@@ -207,13 +308,55 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
                 Node::Option(spec) => {
                     add_value_editor(&mut details, input_value(state, &row.path, spec))
                 }
-                Node::Section(_) => unreachable!(),
+                Node::Array(array) => {
+                    let path = row.path.clone();
+                    let index = array.children.len();
+                    actions.add_child(
+                        Button::new_raw("[Add]", move |s| {
+                            edit_array(s, &path, ArrayEdit::Insert(index));
+                        })
+                        .with_name("value"),
+                    );
+                }
+                Node::Section(_) => (),
             }
-            let launch_path = matches!(row.path.as_slice(), [PathPart::Field(section), PathPart::Field(name)]
-                if section == "meta" && matches!(name.as_str(), "work_dir" | "entry_path"));
-            if !launch_path {
-                details
-                    .add_child(LinearLayout::horizontal().child(Button::new_raw("[Reset]", reset)));
+            if let Some(index) = item_index {
+                let parent = &row.path[..row.path.len() - 1];
+                let path = parent.to_vec();
+                let insert = Button::new_raw("[Add after]", move |s| {
+                    edit_array(s, &path, ArrayEdit::Insert(index + 1));
+                });
+                if is_section {
+                    actions.add_child(insert.with_name("value"));
+                } else {
+                    if !actions.is_empty() {
+                        actions.add_child(DummyView.fixed_width(1));
+                    }
+                    actions.add_child(insert);
+                }
+                actions.add_child(DummyView.fixed_width(1));
+                let path = parent.to_vec();
+                actions.add_child(Button::new_raw("[Remove]", move |s| {
+                    edit_array(s, &path, ArrayEdit::Remove(index));
+                }));
+            } else {
+                let launch_path = matches!(row.path.as_slice(),
+                    [PathPart { key: PathKey::Field(section), .. }, PathPart { key: PathKey::Field(name), .. }]
+                    if section == "meta" && matches!(name.as_str(), "work_dir" | "entry_path"));
+                if !launch_path
+                    && !row
+                        .path
+                        .iter()
+                        .any(|part| matches!(part.key, PathKey::Index(_)))
+                {
+                    if !actions.is_empty() {
+                        actions.add_child(DummyView.fixed_width(1));
+                    }
+                    actions.add_child(Button::new_raw("[Reset]", reset));
+                }
+            }
+            if !actions.is_empty() {
+                details.add_child(actions);
             }
             details.add_child(
                 TextView::new("")
@@ -240,11 +383,8 @@ fn add_value_editor(details: &mut LinearLayout, value: EditValue) {
         return;
     }
 
-    if matches!(&value, EditValue::Nickel(text) if text.starts_with(['[', '{'])) {
-        details.add_child(TextView::new("Enter a Nickel value."));
-    }
     let text = match value {
-        EditValue::String(text) | EditValue::Nickel(text) => text,
+        EditValue::String(text) | EditValue::Number(text) => text,
         EditValue::Bool(_) => unreachable!(),
     };
     details.add_child(
@@ -280,7 +420,12 @@ fn refresh(siv: &mut Cursive, selected_path: &[PathPart]) {
             rows.into_iter()
                 .map(|row| (row_label(&row, usize::MAX), row)),
         );
-        let index = view.iter().position(|(_, row)| row.path == selected_path);
+        let index = view.iter().position(|(_, row)| {
+            row.path
+                .iter()
+                .map(|part| &part.key)
+                .eq(selected_path.iter().map(|part| &part.key))
+        });
         if let Some(index) = index {
             let _ = view.set_selection(index);
         }
@@ -291,9 +436,22 @@ fn refresh(siv: &mut Cursive, selected_path: &[PathPart]) {
 }
 
 fn change(siv: &mut Cursive, path: &[PathPart], value: Option<NickelValue>) -> bool {
+    change_and_select(siv, path, value, path, "value")
+}
+
+fn change_and_select(
+    siv: &mut Cursive,
+    path: &[PathPart],
+    value: Option<NickelValue>,
+    selection: &[PathPart],
+    focus: &str,
+) -> bool {
     let state = siv.user_data::<Session>().unwrap();
     let mut candidate = state.definitions.clone();
-    update(&mut candidate, path, value);
+    if let Err(error) = update_profile(&mut candidate, &state.options, path, value) {
+        show_error(siv, error);
+        return false;
+    }
     if candidate != state.definitions {
         match state.config.evaluate(&candidate.to_string()) {
             Ok(options) => {
@@ -306,9 +464,56 @@ fn change(siv: &mut Cursive, path: &[PathPart], value: Option<NickelValue>) -> b
             }
         }
     }
-    refresh(siv, path);
-    let _ = siv.focus_name("value");
+    refresh(siv, selection);
+    let _ = siv.focus_name(focus);
     true
+}
+
+enum ArrayEdit {
+    Insert(usize),
+    Remove(usize),
+}
+
+fn edit_array(siv: &mut Cursive, path: &[PathPart], edit: ArrayEdit) {
+    let state = siv.user_data::<Session>().unwrap();
+    let Some(Node::Array(array)) = option_at(&state.options, path) else {
+        return;
+    };
+    let items = lookup(&state.definitions, path)
+        .cloned()
+        .map_or_else(|| read_editor_data(array.value.clone()), Ok);
+    let mut items = match items {
+        Ok(items) => array_items(&items),
+        Err(error) => {
+            show_error(siv, error);
+            return;
+        }
+    };
+    let index = match edit {
+        ArrayEdit::Insert(index) => {
+            let item = match read_editor_data(array.element_default.clone()) {
+                Ok(item) => item,
+                Err(error) => {
+                    show_error(siv, error);
+                    return;
+                }
+            };
+            items.insert(index, item);
+            index
+        }
+        ArrayEdit::Remove(index) => {
+            items.remove(index);
+            index.min(items.len().saturating_sub(1))
+        }
+    };
+    let mut selection = path.to_vec();
+    if !items.is_empty() {
+        selection.push(PathPart {
+            key: PathKey::Index(index),
+            optional: false,
+        });
+    }
+    change_and_select(siv, path, Some(array_value(items)), &selection, "options");
 }
 
 fn show_error(siv: &mut Cursive, error: String) {
@@ -332,8 +537,8 @@ fn draft(siv: &mut Cursive) -> Option<(Vec<PathPart>, EditValue)> {
             EditValue::String(before) if before != *after => {
                 Some(EditValue::String(after.to_string()))
             }
-            EditValue::Nickel(before) if before != *after => {
-                Some(EditValue::Nickel(after.to_string()))
+            EditValue::Number(before) if before != *after => {
+                Some(EditValue::Number(after.to_string()))
             }
             _ => None,
         }
@@ -375,10 +580,15 @@ fn save(siv: &mut Cursive) {
     let state = siv.user_data::<Session>().unwrap();
     let config = state.config.clone();
     let mut definitions = state.definitions.clone();
-    let path = draft.map(|(path, value)| {
-        update(&mut definitions, &path, Some(value));
-        path
-    });
+    let path = if let Some((path, value)) = draft {
+        if let Err(error) = update_profile(&mut definitions, &state.options, &path, Some(value)) {
+            show_error(siv, error);
+            return;
+        }
+        Some(path)
+    } else {
+        None
+    };
     let validate = definitions != state.definitions;
     let profile_changed = definitions != state.saved;
     let profile = definitions.to_string();
@@ -438,7 +648,7 @@ fn finish_generation(siv: &mut Cursive) {
         Err(error) => {
             if let Some((path, options)) = result.edit {
                 if let Some(options) = options {
-                    match EditValue::Nickel(result.profile).into_nickel() {
+                    match read_editor_data(result.profile) {
                         Ok(definitions) => state.definitions = definitions,
                         Err(error) => {
                             show_error(siv, error);
@@ -613,11 +823,17 @@ mod tests {
     fn editing_and_resetting_a_child_preserves_the_optional_record() {
         let mut definitions = NickelValue::empty_record();
         let path = [
-            PathPart::OptionalRecord("proxy".into()),
-            PathPart::Field("port".into()),
+            PathPart {
+                key: PathKey::Field("proxy".into()),
+                optional: true,
+            },
+            PathPart {
+                key: PathKey::Field("port".into()),
+                optional: false,
+            },
         ];
 
-        let port = EditValue::Nickel("3128".into()).into_nickel().unwrap();
+        let port = NickelValue::number_posless(3128);
         update(&mut definitions, &path, Some(port.clone()));
         assert_eq!(lookup(&definitions, &path), Some(&port));
         update(&mut definitions, &path, None);
@@ -628,5 +844,45 @@ mod tests {
         );
         update(&mut definitions, &path[..1], None);
         assert_eq!(definitions, NickelValue::empty_record());
+    }
+
+    #[test]
+    fn editing_an_inherited_array_item_preserves_siblings() {
+        use crate::config::ArraySpec;
+        let children = ["first", "second"].map(|value| {
+            Arc::new(Node::Option(OptionSpec {
+                description: String::new(),
+                value: EditValue::String(value.into()),
+            }))
+        });
+        let values = Arc::new(Node::Array(ArraySpec {
+            description: String::new(),
+            children: children.into(),
+            value: r#"["first", "second"]"#.into(),
+            element_default: r#""""#.into(),
+        }));
+        let options = Options::from([("names".to_owned(), values)]);
+        let mut profile = NickelValue::empty_record();
+        let path = [
+            PathPart {
+                key: PathKey::Field("names".into()),
+                optional: false,
+            },
+            PathPart {
+                key: PathKey::Index(1),
+                optional: false,
+            },
+        ];
+        update_profile(
+            &mut profile,
+            &options,
+            &path,
+            Some(NickelValue::string_posless("changed")),
+        )
+        .unwrap();
+        assert_eq!(
+            profile,
+            read_editor_data(r#"{ names = ["first", "changed"] }"#.into()).unwrap(),
+        );
     }
 }

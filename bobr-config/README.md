@@ -35,6 +35,7 @@ bobr-config --generate --work-dir examples examples/machine.ncl
 Both commands write `examples/machine.json` and the guest files from
 `system.files_contributions` under `examples/etc/`.
 Turn on `openssh` with **Set** to edit its ports and firewall setting.
+Add an item to `system.files` to configure another guest file.
 In `machine.json`, enabled optional records appear as objects and disabled
 ones as `null`.
 
@@ -54,9 +55,16 @@ Output = { path, format, content, executable? }
   It skips fields and branches marked `| not_exported` or with a merge
   priority above the profile's priority of zero, including `| force`.
   Use `| default` for values that a profile can override.
-- The editor shows the saved value or the value from `config`. It edits
-  booleans, numbers, strings, arrays, and dictionaries with a Nickel
-  dictionary contract. Enter compound values using Nickel syntax.
+- The editor shows the saved value or the value from `config`. It accepts
+  plain text for strings, number literals for numbers, and checkboxes for
+  booleans. Editable dictionaries cause an error.
+- Arrays have numbered children. **Add** appends an item, and **Add after**
+  and **Remove** act on the selected item. The profile stores the entire
+  array. **Reset** on the outer array removes its override.
+- A new array item starts with `""`, `0`, `false`, `[]`, `'None`, or `{}`,
+  depending on the element type. For records, Nickel fills fields from the
+  element contract. For example, `Array { port | Port | default = 22 }`
+  adds a record whose port defaults to 22.
 - Use `field | Option T` from `lib/option.ncl` for an editable
   optional record. The editor shows a **Set** checkbox and expands the record
   when checked. Use `'None` or `'Some {}` for the option's default, with

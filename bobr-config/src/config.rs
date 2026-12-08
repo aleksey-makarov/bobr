@@ -3,7 +3,9 @@ use nickel_lang_core::error::report::{ColorOpt, report_as_str};
 use nickel_lang_core::eval::value::{NickelValue, ValueContentRef, ValueContentRefMut};
 use nickel_lang_core::eval::{Closure, cache::CacheImpl};
 use nickel_lang_core::identifier::LocIdent;
-use nickel_lang_core::pretty::{Allocator, Pretty};
+use nickel_lang_core::label::ty_path::Elem;
+use nickel_lang_core::parser::lexer::{Lexer, NormalToken, Token};
+use nickel_lang_core::pretty::ident_quoted;
 use nickel_lang_core::program::{Program, ProgramBuilder};
 use nickel_lang_core::serialize::{self, ExportFormat};
 use nickel_lang_core::term::record::RecordData;
@@ -27,7 +29,15 @@ pub(crate) enum Node {
         description: String,
         children: Option<Options>,
     },
+    Array(ArraySpec),
     Section(Options),
+}
+
+pub(crate) struct ArraySpec {
+    pub(crate) description: String,
+    pub(crate) children: Vec<Arc<Node>>,
+    pub(crate) value: String,
+    pub(crate) element_default: String,
 }
 
 pub(crate) struct OptionSpec {
@@ -39,24 +49,17 @@ pub(crate) struct OptionSpec {
 pub(crate) enum EditValue {
     Bool(bool),
     String(String),
-    Nickel(String),
+    Number(String),
 }
 
 impl EditValue {
-    pub(crate) fn from_nickel(value: &NickelValue) -> Self {
+    pub(crate) fn from_nickel(value: &NickelValue) -> Option<Self> {
         if let Some(value) = value.as_bool() {
-            Self::Bool(value)
+            Some(Self::Bool(value))
         } else if let Some(value) = value.as_string() {
-            Self::String(value.as_str().to_owned())
+            Some(Self::String(value.as_str().to_owned()))
         } else {
-            // Text inputs occupy one line.
-            let allocator = Allocator::default();
-            let mut text = String::new();
-            value
-                .pretty(&allocator)
-                .render_fmt(usize::MAX, &mut text)
-                .unwrap();
-            Self::Nickel(text)
+            value.as_number().map(|_| Self::Number(value.to_string()))
         }
     }
 
@@ -64,11 +67,37 @@ impl EditValue {
         match self {
             Self::Bool(value) => Ok(NickelValue::bool_value_posless(value)),
             Self::String(value) => Ok(NickelValue::string_posless(value)),
-            Self::Nickel(source) => read_data(build_program(
-                ProgramBuilder::new().add_source_string(source, "<value>"),
-            )?),
+            Self::Number(source) => {
+                let source = source.trim();
+                let magnitude = source.strip_prefix('-').unwrap_or(source);
+                let mut lexer = Lexer::new(magnitude);
+                let Some(Ok((
+                    0,
+                    Token::Normal(
+                        NormalToken::DecNumLiteral(number)
+                        | NormalToken::HexNumLiteral(number)
+                        | NormalToken::OctNumLiteral(number)
+                        | NormalToken::BinNumLiteral(number),
+                    ),
+                    end,
+                ))) = lexer.next()
+                else {
+                    return Err("Enter a number.".to_owned());
+                };
+                if end != magnitude.len() {
+                    return Err("Enter a number.".to_owned());
+                }
+                let number = if magnitude == source { number } else { -number };
+                Ok(NickelValue::number_posless(number))
+            }
         }
     }
+}
+
+pub(crate) fn read_editor_data(source: String) -> Result<NickelValue, String> {
+    read_data(build_program(
+        ProgramBuilder::new().add_source_string(source, "<editor data>"),
+    )?)
 }
 
 #[derive(Clone)]
@@ -165,7 +194,7 @@ impl Config {
         let config = program
             .eval()
             .map_err(|error| nickel_error(&program, error))?;
-        read_options(&mut program, &config)
+        read_options(&mut program, &config, "")
     }
 
     pub(crate) fn save_and_generate(
@@ -231,7 +260,11 @@ impl Config {
     }
 }
 
-fn read_options(program: &mut Program<CacheImpl>, config: &NickelValue) -> Result<Options, String> {
+fn read_options(
+    program: &mut Program<CacheImpl>,
+    config: &NickelValue,
+    prefix: &str,
+) -> Result<Options, String> {
     let record = config
         .as_record()
         .ok_or("Expected a Nickel configuration record")?;
@@ -245,55 +278,156 @@ fn read_options(program: &mut Program<CacheImpl>, config: &NickelValue) -> Resul
         if metadata.not_exported() || metadata.priority() > &MergePriority::Neutral {
             continue;
         }
+        let name_text = ident_quoted(name);
+        let path = if prefix.is_empty() {
+            name_text
+        } else {
+            format!("{prefix}.{name_text}")
+        };
         let Some(value) = field.value_with_pending_contracts() else {
             if metadata.opt() {
                 continue;
             }
-            return Err(format!("Missing value for option `{name}`"));
+            return Err(format!("Missing value for option `{path}`"));
         };
-        let value = program
-            .eval_closure(value.into())
-            .map_err(|error| nickel_error(program, error.into()))?;
-        let node = if let Some(variant) = value.as_enum_variant()
-            && matches!(variant.tag.label(), "None" | "Some")
-            && is_optional_record(program, &field.pending_contracts)?
-        {
-            let children = variant
-                .arg
-                .as_ref()
-                .map(|arg| {
-                    let record = program
-                        .eval_closure(arg.clone().into())
-                        .map_err(|error| nickel_error(program, error.into()))?;
-                    read_options(program, &record)
-                })
-                .transpose()
-                .map_err(|error| format!("{name}: {error}"))?;
-            Node::OptionalRecord {
-                description: metadata.doc().unwrap_or_default().to_owned(),
-                children,
-            }
-        } else {
-            let is_dictionary = metadata
-                .iter_annots()
-                .any(|annotation| matches!(annotation.typ.typ, TypeF::Dict { .. }));
-            if value.as_record().is_some() && !is_dictionary {
-                let children = read_options(program, &value)?;
-                if children.is_empty() {
-                    continue;
-                }
-                Node::Section(children)
-            } else {
-                Node::Option(OptionSpec {
-                    description: metadata.doc().unwrap_or_default().to_owned(),
-                    value: option_value(program, value)?,
-                })
-            }
-        };
+        let value = eval_value(program, value)?;
+        let node = read_node(
+            program,
+            &value,
+            &field.pending_contracts,
+            &path,
+            metadata.doc().unwrap_or_default(),
+        )?;
+        if matches!(&node, Node::Section(children) if children.is_empty()) {
+            continue;
+        }
         options.insert(name.label().to_owned(), Arc::new(node));
     }
 
     Ok(options)
+}
+
+fn read_node(
+    program: &mut Program<CacheImpl>,
+    value: &NickelValue,
+    contracts: &[RuntimeContract],
+    path: &str,
+    description: &str,
+) -> Result<Node, String> {
+    if let Some(variant) = value.as_enum_variant()
+        && matches!(variant.tag.label(), "None" | "Some")
+        && is_optional_record(program, contracts)?
+    {
+        let children = variant
+            .arg
+            .as_ref()
+            .map(|arg| {
+                let record = eval_value(program, arg.clone())?;
+                read_options(program, &record, path)
+            })
+            .transpose()?;
+        Ok(Node::OptionalRecord {
+            description: description.to_owned(),
+            children,
+        })
+    } else if let Some(array) = value.as_array() {
+        let array = array.into_opt();
+        let item_contracts = array.map_or(&[][..], |array| array.pending_contracts.as_slice());
+        let element_default = array_element_default(program, item_contracts, path)?;
+        let item_path = format!("{path}[]");
+        let mut children = Vec::new();
+        if let Some(array) = array {
+            for item in array.iter_with_pending_contracts(value.pos_idx()) {
+                let item = eval_value(program, item)?;
+                let node = read_node(program, &item, item_contracts, &item_path, "")?;
+                children.push(Arc::new(node));
+            }
+        }
+        Ok(Node::Array(ArraySpec {
+            description: description.to_owned(),
+            children,
+            value: force_data(program, value.clone())?.to_string(),
+            element_default: element_default.to_string(),
+        }))
+    } else if value.as_record().is_some() {
+        for contract in contracts {
+            if matches!(
+                editable_type(program, contract)?.map(|ty| ty.typ),
+                Some(TypeF::Dict { .. })
+            ) {
+                return Err(format!("Editable dictionary at `{path}`"));
+            }
+        }
+        Ok(Node::Section(read_options(program, value, path)?))
+    } else {
+        let value = EditValue::from_nickel(value)
+            .ok_or_else(|| format!("Unsupported editable value at `{path}`"))?;
+        Ok(Node::Option(OptionSpec {
+            description: description.to_owned(),
+            value,
+        }))
+    }
+}
+
+fn array_element_default(
+    program: &mut Program<CacheImpl>,
+    contracts: &[RuntimeContract],
+    path: &str,
+) -> Result<NickelValue, String> {
+    let mut inferred = None;
+    for contract in contracts {
+        if let Some(ty) = editable_type(program, contract)? {
+            let value = match &ty.typ {
+                TypeF::Bool => Some(NickelValue::bool_false()),
+                TypeF::Number => Some(NickelValue::number_posless(0)),
+                TypeF::String => Some(NickelValue::string_posless("")),
+                TypeF::Record(_) => Some(NickelValue::empty_record()),
+                TypeF::Array(_) => Some(NickelValue::array_posless(Default::default(), Vec::new())),
+                TypeF::Dict { .. } => return Err(format!("Editable dictionary at `{path}[]`")),
+                TypeF::Enum(_) if option_payload_type(&ty).is_some() => {
+                    Some(NickelValue::enum_tag_posless("None"))
+                }
+                _ => None,
+            };
+            inferred = inferred.or(value);
+        } else if eval_value(program, contract.contract.clone())?
+            .as_record()
+            .is_some()
+        {
+            inferred = inferred.or(Some(NickelValue::empty_record()));
+        }
+    }
+    let value = inferred.ok_or_else(|| format!("Missing array element default for `{path}`"))?;
+    let checked =
+        RuntimeContract::apply_all(value.clone(), contracts.iter().cloned(), value.pos_idx());
+    force_data(program, checked)
+        .map_err(|error| format!("Invalid array element default for `{path}`\n{error}"))?;
+    Ok(value)
+}
+
+fn label_type(contract: &RuntimeContract) -> Option<Type> {
+    let mut ty = (*contract.label.typ).clone();
+    for part in contract.label.path.iter() {
+        ty = match (part, ty.typ) {
+            (Elem::Array, TypeF::Array(item)) => *item,
+            (Elem::Field(name), TypeF::Record(rows)) => *rows.find_row(name.into())?.0.typ,
+            (Elem::Dict, TypeF::Dict { type_fields, .. }) => *type_fields,
+            _ => return None,
+        };
+    }
+    Some(ty)
+}
+
+fn editable_type(
+    program: &mut Program<CacheImpl>,
+    contract: &RuntimeContract,
+) -> Result<Option<Type>, String> {
+    match label_type(contract) {
+        Some(ty) if !matches!(ty.typ, TypeF::Contract(_)) => Ok(Some(ty)),
+        _ => Ok(eval_value(program, contract.contract.clone())?
+            .as_type()
+            .map(|data| data.typ.clone())),
+    }
 }
 
 fn option_payload_type(typ: &Type) -> Option<Box<Type>> {
@@ -312,18 +446,9 @@ fn is_optional_record(
     contracts: &[RuntimeContract],
 ) -> Result<bool, String> {
     for contract in contracts {
-        let payload = match &contract.label.typ.typ {
-            TypeF::Enum(_) => option_payload_type(&contract.label.typ),
-            TypeF::Contract(_) => {
-                let evaluated = program
-                    .eval_closure(contract.contract.clone().into())
-                    .map_err(|error| nickel_error(program, error.into()))?;
-                evaluated
-                    .as_type()
-                    .and_then(|data| option_payload_type(&data.typ))
-            }
-            _ => None,
-        };
+        let payload = editable_type(program, contract)?
+            .as_ref()
+            .and_then(option_payload_type);
         let Some(payload) = payload else {
             continue;
         };
@@ -352,17 +477,20 @@ fn is_optional_record(
     Ok(false)
 }
 
-fn option_value(program: &mut Program<CacheImpl>, value: NickelValue) -> Result<EditValue, String> {
+fn eval_value(program: &mut Program<CacheImpl>, value: NickelValue) -> Result<NickelValue, String> {
+    program
+        .eval_closure(value.into())
+        .map_err(|error| nickel_error(program, error.into()))
+}
+
+fn force_data(program: &mut Program<CacheImpl>, value: NickelValue) -> Result<NickelValue, String> {
     let expression = make::op1(
         UnaryOp::Force {
             ignore_not_exported: true,
         },
         value,
     );
-    let value = program
-        .eval_closure(expression.into())
-        .map_err(|error| nickel_error(program, error.into()))?;
-    Ok(EditValue::from_nickel(&plain_data(&value)?))
+    plain_data(&eval_value(program, expression)?)
 }
 
 fn read_data(mut program: Program<CacheImpl>) -> Result<NickelValue, String> {
@@ -658,12 +786,17 @@ mod tests {
         fs::write(
             &entry,
             r#"
+            let Peer = {
+              host | String | default = "localhost",
+              ports | Array Number | default = [],
+            } in
+            let Option = fun T => [| 'None, 'Some T |] in
             let Schema = {
               meta,
               settings.hosts | Array String | doc "Additional hosts." | default = ["localhost"],
-              settings.files | { _ : String } | default = {
-                output = "example." ++ "org",
-              },
+              settings.peers | Array Peer | default = [],
+              settings.matrix | Array (Array Number) | default = [[]],
+              settings.optional_peers | Array (Option Peer) | default = ['None],
               internal | not_exported,
               generated | Number,
             } in
@@ -680,7 +813,14 @@ mod tests {
         )
         .unwrap();
         let config = Config::new(&entry, None).unwrap();
-        fs::write(&config.values, r#"{ settings.hosts = ["example.org"] }"#).unwrap();
+        fs::write(
+            &config.values,
+            r#"{
+          settings.hosts = ["example.org"],
+          settings.peers = [{ ports = [22] }],
+        }"#,
+        )
+        .unwrap();
         let options = config
             .evaluate(&config.load().unwrap().to_string())
             .unwrap();
@@ -689,28 +829,105 @@ mod tests {
         let Node::Section(settings) = options["settings"].as_ref() else {
             panic!("settings should be a section");
         };
-        let Node::Option(hosts) = settings["hosts"].as_ref() else {
-            panic!("hosts should be an array input");
+        let Node::Array(hosts) = settings["hosts"].as_ref() else {
+            panic!("hosts should be an array");
         };
         assert_eq!(hosts.description, "Additional hosts.");
-        assert_eq!(
-            hosts.value.clone().into_nickel().unwrap(),
-            EditValue::Nickel(r#"["example.org"]"#.into())
-                .into_nickel()
-                .unwrap()
-        );
-        let Node::Option(files) = settings["files"].as_ref() else {
-            panic!("files should be a dictionary input");
+        assert!(matches!(
+            hosts.children[0].as_ref(),
+            Node::Option(OptionSpec { value: EditValue::String(value), .. }) if value == "example.org"
+        ));
+        let Node::Array(peers) = settings["peers"].as_ref() else {
+            panic!("peers should be an array");
         };
-        let files = files.value.clone().into_nickel().unwrap();
+        assert_eq!(peers.element_default, "{}");
+        let Node::Section(peer) = peers.children[0].as_ref() else {
+            panic!("peer should be a record");
+        };
+        assert!(matches!(
+            peer["host"].as_ref(),
+            Node::Option(OptionSpec { value: EditValue::String(value), .. }) if value == "localhost"
+        ));
+        assert!(matches!(
+            peer["ports"].as_ref(),
+            Node::Array(ports) if ports.element_default == "0" && ports.children.len() == 1
+        ));
+        let Node::Array(matrix) = settings["matrix"].as_ref() else {
+            panic!("matrix should be an array");
+        };
         assert_eq!(
-            record_field(&files, "output")
-                .unwrap()
-                .as_string()
-                .unwrap()
-                .as_str(),
-            "example.org",
+            read_editor_data(matrix.element_default.clone()).unwrap(),
+            NickelValue::array_posless(Default::default(), Vec::new()),
         );
+        assert!(matches!(
+            matrix.children[0].as_ref(),
+            Node::Array(row) if row.element_default == "0" && row.children.is_empty()
+        ));
+        let Node::Array(peers) = settings["optional_peers"].as_ref() else {
+            panic!("optional peers should be an array");
+        };
+        assert_eq!(peers.element_default, "'None");
+        assert!(matches!(
+            peers.children[0].as_ref(),
+            Node::OptionalRecord { children: None, .. }
+        ));
+    }
+
+    #[test]
+    fn editor_rejects_dictionaries_and_invalid_element_defaults() {
+        let directory = tempfile::tempdir().unwrap();
+        let entry = directory.path().join("project.ncl");
+        let config = Config::new(&entry, None).unwrap();
+        fs::write(
+            &entry,
+            r#"{
+              evaluate = fun _ => {
+                config.settings.files | { _ : Dyn } = {},
+                outputs = [],
+              },
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.evaluate("{}").err().unwrap(),
+            "Editable dictionary at `settings.files`",
+        );
+        fs::write(
+            &entry,
+            r#"
+            let Positive = std.contract.from_predicate (fun value => value > 0) in
+            {
+              evaluate = fun _ => {
+                config.ports | Array { port | Positive | default = 0 } = [],
+                outputs = [],
+              },
+            }"#,
+        )
+        .unwrap();
+        assert!(
+            config
+                .evaluate("{}")
+                .err()
+                .unwrap()
+                .contains("Invalid array element default for `ports`"),
+        );
+    }
+
+    #[test]
+    fn number_inputs_accept_only_number_literals() {
+        let number = |input: &str| EditValue::Number(input.into()).into_nickel();
+        assert_eq!(number(" -42 ").unwrap(), NickelValue::number_posless(-42));
+        assert_eq!(number("0x10").unwrap(), NickelValue::number_posless(16));
+        for input in [
+            "1 + 2",
+            "1/2",
+            "1 # comment",
+            "import \"number.ncl\"",
+            "true",
+            "[1]",
+        ] {
+            assert!(number(input).is_err(), "{input}");
+        }
     }
 
     #[test]
@@ -728,9 +945,7 @@ mod tests {
             Node::OptionalRecord { children: None, .. }
         ));
 
-        let openssh = EditValue::Nickel("'Some { ports = [2222] }".into())
-            .into_nickel()
-            .unwrap();
+        let openssh = read_editor_data("'Some { ports = [{ port = 2222 }, {}] }".into()).unwrap();
         set_record_field(&mut definitions, "openssh", Some(openssh));
         let options = configuration.evaluate(&definitions.to_string()).unwrap();
         let Node::OptionalRecord {
@@ -744,6 +959,9 @@ mod tests {
             panic!("OpenSSH firewall setting should be editable");
         };
         assert_eq!(open_firewall.value, EditValue::Bool(true));
+        assert!(
+            matches!(fields["ports"].as_ref(), Node::Array(ports) if ports.element_default == "{}")
+        );
 
         configuration
             .save_and_generate(&definitions.to_string(), true)
@@ -754,12 +972,12 @@ mod tests {
         let generated = fs::read_to_string(&machine).unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&generated).unwrap()["openssh"],
-            json!({ "open_firewall": true, "ports": [2222] }),
+            json!({ "open_firewall": true, "ports": [{"port": 2222}, {"port": 22}] }),
         );
         assert!(
             fs::read_to_string(&sshd_config)
                 .unwrap()
-                .starts_with("Port 2222\n")
+                .starts_with("Port 2222\nPort 22\n")
         );
 
         set_record_field(

@@ -7,7 +7,10 @@ let Module = import "../lib/module.ncl" in
     packages_contributions | { _ : Array String } | not_exported | default = {},
     enabled_units | Array String | doc "Systemd units to enable in addition to those enabled by modules." | default = [],
     enabled_units_contributions | { _ : Array String } | not_exported | default = {},
-    files | { _ : String } | doc "Additional guest files keyed by their relative paths." | default = {},
+    files | Array {
+      path | String | doc "Path relative to the guest root." | default = "etc/custom.conf",
+      content | String | doc "Text to write to the file." | default = "",
+    } | doc "Additional guest files." | default = [],
     files_contributions | { _ : String } | not_exported | default = {},
   },
 
@@ -20,6 +23,8 @@ let Module = import "../lib/module.ncl" in
         "etc/hostname" = "%{config.system.hostname}\n",
         "etc/locale.conf" = "LANG=%{config.system.locale}\n",
       }
-      & config.system.files,
+      & (config.system.files
+        |> std.array.map (fun { path, content } => { field = path, value = content })
+        |> std.record.from_array),
   },
 } | Module
