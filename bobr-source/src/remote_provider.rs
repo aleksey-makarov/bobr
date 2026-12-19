@@ -24,6 +24,8 @@ use tokio::task::JoinSet;
 
 const FS_FILE_IMPORT_BATCH_SIZE: usize = 256;
 
+type FsFileFetchResult = Result<(FsFileHash, Option<FetchedFsFileRepresentation>), ProviderError>;
+
 fn remote_store_validation_error(error: StoreError) -> ProviderError {
     match error {
         StoreError::InvalidData(message) => {
@@ -307,6 +309,30 @@ impl RemoteContentProvider {
         Ok(())
     }
 
+    async fn collect_fs_file_batch(
+        &self,
+        tasks: &mut JoinSet<FsFileFetchResult>,
+        encoded_bytes: &mut u64,
+    ) -> Result<Vec<FetchedFsFileRepresentation>, ProviderError> {
+        let mut representations = Vec::with_capacity(tasks.len());
+        while let Some(result) = tasks.join_next().await {
+            let (hash, representation) = result.map_err(|error| {
+                ProviderError::Store(StoreError::Io(format!(
+                    "remote fs-file task failed: {error}"
+                )))
+            })??;
+            let representation = representation.ok_or_else(|| {
+                ProviderError::repository_content(RepositoryError::invalid_repository(format!(
+                    "remote repository '{}' no longer advertises fs-file '{hash}'",
+                    self.backend.identity()
+                )))
+            })?;
+            *encoded_bytes = encoded_bytes.saturating_add(representation.encoded_bytes());
+            representations.push(representation);
+        }
+        Ok(representations)
+    }
+
     async fn working_object_path(
         &self,
         hash: ObjectHash,
@@ -442,22 +468,18 @@ impl ContentProvider for RemoteContentProvider {
                     Ok::<_, ProviderError>((hash, representation))
                 });
             }
-            let mut representations = Vec::<FetchedFsFileRepresentation>::new();
-            while let Some(result) = tasks.join_next().await {
-                let (hash, representation) = result.map_err(|error| {
-                    ProviderError::Store(StoreError::Io(format!(
-                        "remote fs-file task failed: {error}"
-                    )))
-                })??;
-                let representation = representation.ok_or_else(|| {
-                    ProviderError::repository_content(RepositoryError::invalid_repository(format!(
-                        "remote repository '{}' no longer advertises fs-file '{hash}'",
-                        self.backend.identity()
-                    )))
-                })?;
-                encoded_bytes = encoded_bytes.saturating_add(representation.encoded_bytes());
-                representations.push(representation);
-            }
+            let representations = match self
+                .collect_fs_file_batch(&mut tasks, &mut encoded_bytes)
+                .await
+            {
+                Ok(representations) => representations,
+                Err(error) => {
+                    // Wait for aborted transfers to emit their terminal events
+                    // and release permits before another batch can start.
+                    tasks.shutdown().await;
+                    return Err(error);
+                }
+            };
             let runtime = self.runtime.clone();
             let working = self.working.clone();
             let permit = self.local_io.acquire().await?;
@@ -1290,6 +1312,230 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[derive(Debug, Default)]
+    struct BatchNetworkEvents(Mutex<Vec<crate::NetworkEvent>>);
+
+    impl crate::NetworkEventSink for BatchNetworkEvents {
+        fn event(&self, event: crate::NetworkEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    #[derive(Debug)]
+    struct FailedBatchTransport {
+        inner: MemoryTransport,
+        failed_url: Url,
+        held: HashSet<String>,
+        started: AtomicUsize,
+        failures: AtomicUsize,
+        hold: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl RepositoryTransport for FailedBatchTransport {
+        async fn fetch(&self, request: FetchRequest) -> Result<FetchResult, RepositoryError> {
+            if request.url == self.failed_url {
+                // Keep sibling responses open before exhausting the retry budget.
+                while self.started.load(Ordering::SeqCst) < self.held.len() {
+                    tokio::task::yield_now().await;
+                }
+                self.failures.fetch_add(1, Ordering::SeqCst);
+                return Err(RepositoryError::transport("batch fixture failure", true));
+            }
+            if self.hold.load(Ordering::SeqCst) && self.held.contains(request.url.as_str()) {
+                self.started.fetch_add(1, Ordering::SeqCst);
+                std::future::pending::<()>().await;
+            }
+            self.inner.fetch(request).await
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_fs_file_batches_close_sibling_network_lifecycles() {
+        use crate::NetworkEventKind;
+        use std::time::Duration;
+
+        let fixture = fixture();
+        let base = Url::parse("https://data.example/").unwrap();
+        let mut files = Vec::new();
+        for index in 0..4 {
+            let source = fixture._temp.path().join(format!("batch-leaf-{index}"));
+            let encoded = fixture
+                ._temp
+                .path()
+                .join(format!("batch-leaf-{index}.cbor"));
+            std::fs::write(&source, format!("batch fs-file {index}\n")).unwrap();
+            let hash = encode_fs_file(&source, Compression::Zstd, &encoded).unwrap();
+            fixture.transport.insert(
+                base.join(&format!("f/{hash}")).unwrap(),
+                std::fs::read(encoded).unwrap(),
+                "application/vnd.bobr.repository-fs-file+cbor",
+                "public, max-age=31536000, immutable",
+            );
+            files.push(hash);
+        }
+        let bytes = FsFileList::encode(files.iter().copied());
+        let list_hash = FsFileListHash::digest(&bytes);
+        fixture.transport.insert(
+            base.join(&format!("lf/{list_hash}")).unwrap(),
+            bytes,
+            "application/octet-stream",
+            "public, max-age=31536000, immutable",
+        );
+        let old = fixture.backend.snapshot().await.unwrap();
+        let mut slots = old.master().slots().to_vec();
+        slots[0].file_list = list_hash;
+        let master = Master::new(None, base.clone(), slots).unwrap();
+        fixture.transport.insert(
+            fixture.master_url.clone(),
+            master
+                .sign(b"key", &SigningKey::from_bytes(&[7; 32]))
+                .unwrap(),
+            "application/cose; cose-type=\"cose-sign1\"",
+            "no-cache",
+        );
+
+        let failed_url = base.join(&format!("f/{}", files[3])).unwrap();
+        let inner = Arc::new(FailedBatchTransport {
+            inner: fixture.transport.clone(),
+            failed_url,
+            held: files[..3]
+                .iter()
+                .map(|hash| base.join(&format!("f/{hash}")).unwrap().to_string())
+                .collect(),
+            started: AtomicUsize::new(0),
+            failures: AtomicUsize::new(0),
+            hold: std::sync::atomic::AtomicBool::new(true),
+        });
+        let events = Arc::new(BatchNetworkEvents::default());
+        let scheduler = crate::NetworkScheduler::new(
+            crate::NetworkLimits {
+                max_connections: 4,
+                per_host_default: 4,
+                per_host: Default::default(),
+            },
+            CancellationToken::new().unwrap(),
+        );
+        let scheduled = crate::ScheduledRepositoryTransport::new(
+            "batch-fixture",
+            inner.clone(),
+            scheduler.clone(),
+            events.clone(),
+        )
+        .with_policy(crate::http::HttpRetryPolicy::instant());
+        let trusted = TrustedKeys::new([(
+            b"key".to_vec(),
+            SigningKey::from_bytes(&[7; 32]).verifying_key(),
+        )])
+        .unwrap();
+        let reader = RepositoryReader::new(
+            fixture.master_url.clone(),
+            trusted,
+            &fixture._temp.path().join("batch-cache"),
+            Arc::new(scheduled),
+        )
+        .unwrap();
+        let content = RemoteContentProvider::new(
+            RemoteRepositoryBackend::new("batch-fixture", reader),
+            fixture.working.clone(),
+            RuntimeProvider::host(),
+            LocalIoScheduler::new(2, CancellationToken::new().unwrap()).unwrap(),
+        );
+        content.locate_fs_files(&files).await.unwrap();
+        events.0.lock().unwrap().clear();
+
+        for cached_failure in [false, true] {
+            let error = tokio::time::timeout(
+                Duration::from_secs(2),
+                content.import_fs_files(&fixture.working, &files),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+            assert!(matches!(
+                error.repository_kind(),
+                Some(bobr_repo::RepositoryErrorKind::Transport { .. })
+            ));
+            let recorded = std::mem::take(&mut *events.0.lock().unwrap());
+            for url in &inner.held {
+                let kinds = recorded
+                    .iter()
+                    .filter(|event| &event.url == url)
+                    .map(|event| &event.kind)
+                    .collect::<Vec<_>>();
+                // Only the uncached failure waits for all siblings to start.
+                // A cached error may abort any number before their first poll.
+                if cached_failure && kinds.is_empty() {
+                    continue;
+                }
+                assert_eq!(
+                    kinds.len(),
+                    2,
+                    "cached failure = {cached_failure}, {url}: {kinds:?}"
+                );
+                assert!(matches!(kinds[0], NetworkEventKind::Started { .. }));
+                assert_eq!(*kinds[1], NetworkEventKind::Cancelled);
+            }
+            let failed_events = recorded
+                .iter()
+                .filter(|event| event.url == inner.failed_url.as_str())
+                .collect::<Vec<_>>();
+            if cached_failure {
+                assert!(
+                    failed_events.is_empty(),
+                    "cached URL must not be fetched again"
+                );
+            } else {
+                assert_eq!(
+                    failed_events
+                        .iter()
+                        .filter(|event| matches!(event.kind, NetworkEventKind::Started { .. }))
+                        .count(),
+                    4
+                );
+                assert_eq!(
+                    failed_events
+                        .iter()
+                        .filter(|event| matches!(event.kind, NetworkEventKind::Failed { .. }))
+                        .count(),
+                    1
+                );
+                assert!(
+                    !failed_events
+                        .iter()
+                        .any(|event| matches!(event.kind, NetworkEventKind::Cancelled))
+                );
+            }
+            assert_eq!(inner.failures.load(Ordering::SeqCst), 4);
+            assert!(!scheduler.is_cancelled());
+        }
+
+        // The next batch must reuse all permits, finish, and publish its files.
+        inner.hold.store(false, Ordering::SeqCst);
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            content.import_fs_files(&fixture.working, &files[..3]),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        for hash in &files[..3] {
+            fixture.working.verify_fs_file(*hash).unwrap();
+        }
+        let recorded = events.0.lock().unwrap();
+        assert_eq!(
+            recorded
+                .iter()
+                .filter(|event| matches!(event.kind, NetworkEventKind::Finished { .. }))
+                .count(),
+            3
+        );
+        assert!(!recorded.iter().any(|event| matches!(
+            event.kind,
+            NetworkEventKind::Failed { .. } | NetworkEventKind::Cancelled
+        )));
     }
 
     #[tokio::test]
