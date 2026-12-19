@@ -24,6 +24,8 @@ use tokio::task::JoinSet;
 
 const FS_FILE_IMPORT_BATCH_SIZE: usize = 256;
 
+type FsFileFetchResult = Result<(FsFileHash, Option<FetchedFsFileRepresentation>), ProviderError>;
+
 fn remote_store_validation_error(error: StoreError) -> ProviderError {
     match error {
         StoreError::InvalidData(message) => {
@@ -307,6 +309,30 @@ impl RemoteContentProvider {
         Ok(())
     }
 
+    async fn collect_fs_file_batch(
+        &self,
+        tasks: &mut JoinSet<FsFileFetchResult>,
+        encoded_bytes: &mut u64,
+    ) -> Result<Vec<FetchedFsFileRepresentation>, ProviderError> {
+        let mut representations = Vec::with_capacity(tasks.len());
+        while let Some(result) = tasks.join_next().await {
+            let (hash, representation) = result.map_err(|error| {
+                ProviderError::Store(StoreError::Io(format!(
+                    "remote fs-file task failed: {error}"
+                )))
+            })??;
+            let representation = representation.ok_or_else(|| {
+                ProviderError::repository_content(RepositoryError::invalid_repository(format!(
+                    "remote repository '{}' no longer advertises fs-file '{hash}'",
+                    self.backend.identity()
+                )))
+            })?;
+            *encoded_bytes = encoded_bytes.saturating_add(representation.encoded_bytes());
+            representations.push(representation);
+        }
+        Ok(representations)
+    }
+
     async fn working_object_path(
         &self,
         hash: ObjectHash,
@@ -442,29 +468,10 @@ impl ContentProvider for RemoteContentProvider {
                     Ok::<_, ProviderError>((hash, representation))
                 });
             }
-            let representations = async {
-                let mut representations = Vec::<FetchedFsFileRepresentation>::new();
-                while let Some(result) = tasks.join_next().await {
-                    let (hash, representation) = result.map_err(|error| {
-                        ProviderError::Store(StoreError::Io(format!(
-                            "remote fs-file task failed: {error}"
-                        )))
-                    })??;
-                    let representation = representation.ok_or_else(|| {
-                        ProviderError::repository_content(RepositoryError::invalid_repository(
-                            format!(
-                                "remote repository '{}' no longer advertises fs-file '{hash}'",
-                                self.backend.identity()
-                            ),
-                        ))
-                    })?;
-                    encoded_bytes = encoded_bytes.saturating_add(representation.encoded_bytes());
-                    representations.push(representation);
-                }
-                Ok::<_, ProviderError>(representations)
-            }
-            .await;
-            let representations = match representations {
+            let representations = match self
+                .collect_fs_file_batch(&mut tasks, &mut encoded_bytes)
+                .await
+            {
                 Ok(representations) => representations,
                 Err(error) => {
                     // Wait for aborted transfers to emit their terminal events
@@ -1390,8 +1397,6 @@ mod tests {
             "no-cache",
         );
 
-        // Put the failing file last, including on the cached-failure pass, so
-        // siblings enter their transports before the failed task is joined.
         let failed_url = base.join(&format!("f/{}", files[3])).unwrap();
         let inner = Arc::new(FailedBatchTransport {
             inner: fixture.transport.clone(),
@@ -1460,6 +1465,11 @@ mod tests {
                     .filter(|event| &event.url == url)
                     .map(|event| &event.kind)
                     .collect::<Vec<_>>();
+                // Only the uncached failure waits for all siblings to start.
+                // A cached error may abort any number before their first poll.
+                if cached_failure && kinds.is_empty() {
+                    continue;
+                }
                 assert_eq!(
                     kinds.len(),
                     2,

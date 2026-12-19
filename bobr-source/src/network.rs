@@ -264,20 +264,13 @@ impl NetworkScheduler {
         Fut: Future<Output = Result<T, E>>,
     {
         let host = crate::http::url_host(&scheduled.url).to_string();
-        let mut lifecycle = NetworkLifecycle {
-            scheduled: &scheduled,
-            host: &host,
-            terminal_emitted: false,
-        };
+        let mut lifecycle = None;
         for attempt_index in 1..=scheduled.attempts_here {
             let attempt_number = scheduled.spent_before + attempt_index;
-            let permits = match self.acquire(&host).await {
-                Ok(permits) => permits,
-                Err(_) => {
-                    lifecycle.finish(NetworkEventKind::Cancelled);
-                    return Err((E::cancelled(), attempt_index.saturating_sub(1)));
-                }
-            };
+            let permits = self
+                .acquire(&host)
+                .await
+                .map_err(|_| (E::cancelled(), attempt_index - 1))?;
             emit(
                 scheduled.events.as_ref(),
                 &scheduled.operation,
@@ -287,6 +280,13 @@ impl NetworkScheduler {
                     attempt: attempt_number,
                 },
             );
+            // Only a started transfer needs a terminal event. Keep the same
+            // guard across backoff and subsequent permit waits.
+            let lifecycle = lifecycle.get_or_insert_with(|| NetworkLifecycle {
+                scheduled: &scheduled,
+                host: &host,
+                terminal_emitted: false,
+            });
             let started = Instant::now();
             let progress = NetworkTransferProgress::new(
                 scheduled.operation.clone(),
@@ -965,6 +965,32 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event.kind, NetworkEventKind::Cancelled))
         );
+    }
+
+    #[tokio::test]
+    async fn dropping_a_transfer_waiting_for_its_first_permit_emits_no_events() {
+        use std::task::{Context, Waker};
+
+        let temp = TempDir::new().unwrap();
+        let scheduler = scheduler(1, 1, CancellationToken::new().unwrap());
+        let _permits = scheduler.acquire("repo.example").await.unwrap();
+        let events = Arc::new(RecordedEvents::default());
+        let transport = ScheduledRepositoryTransport::new(
+            "primary",
+            Arc::new(FlakyTransport {
+                calls: AtomicUsize::new(0),
+                retryable: false,
+            }),
+            scheduler,
+            events.clone(),
+        );
+        let mut transfer = transport.fetch(object_request(&temp.path().join("response")));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(transfer.as_mut().poll(&mut cx).is_pending());
+        drop(transfer);
+
+        let recorded = events.0.lock().unwrap();
+        assert!(recorded.is_empty(), "{recorded:?}");
     }
 
     #[tokio::test]
