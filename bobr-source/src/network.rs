@@ -264,18 +264,17 @@ impl NetworkScheduler {
         Fut: Future<Output = Result<T, E>>,
     {
         let host = crate::http::url_host(&scheduled.url).to_string();
+        let mut lifecycle = NetworkLifecycle {
+            scheduled: &scheduled,
+            host: &host,
+            terminal_emitted: false,
+        };
         for attempt_index in 1..=scheduled.attempts_here {
             let attempt_number = scheduled.spent_before + attempt_index;
             let permits = match self.acquire(&host).await {
                 Ok(permits) => permits,
                 Err(_) => {
-                    emit(
-                        scheduled.events.as_ref(),
-                        &scheduled.operation,
-                        &host,
-                        &scheduled.url,
-                        NetworkEventKind::Cancelled,
-                    );
+                    lifecycle.finish(NetworkEventKind::Cancelled);
                     return Err((E::cancelled(), attempt_index.saturating_sub(1)));
                 }
             };
@@ -304,51 +303,31 @@ impl NetworkScheduler {
             match result {
                 Ok(value) => {
                     let (bytes, total_bytes) = progress.snapshot();
-                    emit(
-                        scheduled.events.as_ref(),
-                        &scheduled.operation,
-                        &host,
-                        &scheduled.url,
-                        NetworkEventKind::Finished {
-                            attempt: attempt_number,
-                            bytes,
-                            total_bytes,
-                            duration: started.elapsed(),
-                        },
-                    );
+                    lifecycle.finish(NetworkEventKind::Finished {
+                        attempt: attempt_number,
+                        bytes,
+                        total_bytes,
+                        duration: started.elapsed(),
+                    });
                     return Ok(value);
                 }
                 Err(error) if error.is_cancelled() || self.is_cancelled() => {
-                    emit(
-                        scheduled.events.as_ref(),
-                        &scheduled.operation,
-                        &host,
-                        &scheduled.url,
-                        NetworkEventKind::Cancelled,
-                    );
+                    lifecycle.finish(NetworkEventKind::Cancelled);
                     return Err((E::cancelled(), attempt_index));
                 }
                 Err(error) => {
                     let Retry::After(retry_after) = error.retry() else {
-                        emit_failed(
-                            scheduled.events.as_ref(),
-                            &scheduled.operation,
-                            &host,
-                            &scheduled.url,
-                            attempt_number,
-                            &error,
-                        );
+                        lifecycle.finish(NetworkEventKind::Failed {
+                            attempt: attempt_number,
+                            error: error.to_string(),
+                        });
                         return Err((error, attempt_index));
                     };
                     if attempt_index == scheduled.attempts_here {
-                        emit_failed(
-                            scheduled.events.as_ref(),
-                            &scheduled.operation,
-                            &host,
-                            &scheduled.url,
-                            attempt_number,
-                            &error,
-                        );
+                        lifecycle.finish(NetworkEventKind::Failed {
+                            attempt: attempt_number,
+                            error: error.to_string(),
+                        });
                         return Err((error, attempt_index));
                     }
                     let delay = scheduled.policy.delay_before(
@@ -370,6 +349,8 @@ impl NetworkScheduler {
                         .await
                         .is_err()
                     {
+                        // wait_before_retry already emitted the cancellation.
+                        lifecycle.terminal_emitted = true;
                         return Err((E::cancelled(), attempt_index));
                     }
                 }
@@ -656,24 +637,34 @@ fn emit(
     });
 }
 
-fn emit_failed(
-    events: &dyn NetworkEventSink,
-    operation: &NetworkOperation,
-    host: &str,
-    url: &str,
-    attempt: u32,
-    error: &dyn fmt::Display,
-) {
-    emit(
-        events,
-        operation,
-        host,
-        url,
-        NetworkEventKind::Failed {
-            attempt,
-            error: error.to_string(),
-        },
-    );
+// A JoinSet abort (or any dropped caller future) bypasses the scheduler's
+// explicit cancellation branches. Close its lifecycle synchronously on drop so
+// progress consumers never retain a running transfer or retry indefinitely.
+struct NetworkLifecycle<'a> {
+    scheduled: &'a ScheduledAttempts,
+    host: &'a str,
+    terminal_emitted: bool,
+}
+
+impl NetworkLifecycle<'_> {
+    fn finish(&mut self, kind: NetworkEventKind) {
+        self.terminal_emitted = true;
+        emit(
+            self.scheduled.events.as_ref(),
+            &self.scheduled.operation,
+            self.host,
+            &self.scheduled.url,
+            kind,
+        );
+    }
+}
+
+impl Drop for NetworkLifecycle<'_> {
+    fn drop(&mut self) {
+        if !self.terminal_emitted {
+            self.finish(NetworkEventKind::Cancelled);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -974,6 +965,117 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event.kind, NetworkEventKind::Cancelled))
         );
+    }
+
+    #[tokio::test]
+    async fn aborting_a_repository_transfer_emits_exactly_one_cancellation() {
+        #[derive(Debug)]
+        struct HangingTransport;
+
+        #[async_trait]
+        impl RepositoryTransport for HangingTransport {
+            async fn fetch(&self, _request: FetchRequest) -> Result<FetchResult, RepositoryError> {
+                std::future::pending().await
+            }
+        }
+
+        let temp = TempDir::new().unwrap();
+        let scheduler = scheduler(1, 1, CancellationToken::new().unwrap());
+        let events = Arc::new(RecordedEvents::default());
+        let transport = ScheduledRepositoryTransport::new(
+            "primary",
+            Arc::new(HangingTransport),
+            scheduler.clone(),
+            events.clone(),
+        );
+        let destination = temp.path().join("response");
+        let task = tokio::spawn(async move { transport.fetch(object_request(&destination)).await });
+        timeout(Duration::from_secs(2), async {
+            while events.0.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!scheduler.is_cancelled(), "only this transfer was aborted");
+        {
+            let recorded = events.0.lock().unwrap();
+            assert_eq!(recorded.len(), 2, "{recorded:?}");
+            assert!(matches!(recorded[0].kind, NetworkEventKind::Started { .. }));
+            assert_eq!(recorded[1].kind, NetworkEventKind::Cancelled);
+        }
+        // Task abortion must release the permit as well as the activity row.
+        let _permits = timeout(Duration::from_secs(1), scheduler.acquire("repo.example"))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn repository_backoff_cancellation_emits_exactly_one_terminal_event() {
+        for abort in [false, true] {
+            let temp = TempDir::new().unwrap();
+            let scheduler = scheduler(1, 1, CancellationToken::new().unwrap());
+            let events = Arc::new(RecordedEvents::default());
+            let transport = ScheduledRepositoryTransport::new(
+                "primary",
+                Arc::new(FlakyTransport {
+                    calls: AtomicUsize::new(0),
+                    retryable: true,
+                }),
+                scheduler.clone(),
+                events.clone(),
+            )
+            .with_policy(HttpRetryPolicy::exact(2, Duration::from_secs(60)));
+            let destination = temp.path().join("response");
+            let task =
+                tokio::spawn(async move { transport.fetch(object_request(&destination)).await });
+            timeout(Duration::from_secs(2), async {
+                loop {
+                    if events
+                        .0
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|event| matches!(event.kind, NetworkEventKind::Retry { .. }))
+                    {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            if abort {
+                task.abort();
+                assert!(task.await.unwrap_err().is_cancelled());
+            } else {
+                scheduler.cancel();
+                let error = timeout(Duration::from_secs(1), task)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap_err();
+                assert_eq!(error.kind(), bobr_repo::RepositoryErrorKind::Cancelled);
+            }
+            let recorded = events.0.lock().unwrap();
+            let terminal = recorded
+                .iter()
+                .filter(|event| {
+                    matches!(
+                        event.kind,
+                        NetworkEventKind::Finished { .. }
+                            | NetworkEventKind::Failed { .. }
+                            | NetworkEventKind::Cancelled
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(terminal.len(), 1, "abort = {abort}: {recorded:?}");
+            assert_eq!(terminal[0].kind, NetworkEventKind::Cancelled);
+        }
     }
 
     #[tokio::test]

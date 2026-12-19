@@ -3239,6 +3239,66 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_repository_batch_releases_rows_for_the_next_batch() {
+        let sink =
+            ProgressSink::live_hidden_with_policy(PathBuf::from("/run"), ProgressPolicy::Auto);
+        sink.write_event(&live_run_record(
+            BuildStatus::RunStarted,
+            json!({ "reachable": 1, "reachable_sources": 0, "jobs": 2 }),
+        ));
+        let record = |status, key: &str| {
+            let mut record = content_record(
+                status,
+                json!({
+                    "network_lifecycle": true,
+                    "transfer": "network",
+                    "host": "repo.example",
+                }),
+            );
+            let subject = record.subject.as_mut().unwrap();
+            subject.name = key.to_string();
+            subject.build_key = key.to_string();
+            record
+        };
+        let ProgressSink::Live(state) = &sink else {
+            panic!("expected live sink");
+        };
+        for key in ["failed", "aborted"] {
+            sink.write_event(&record(BuildStatus::Running, key));
+        }
+        {
+            let live = state.lock().unwrap();
+            assert_eq!(live.fetch_progress.active(), 2);
+            assert_eq!(
+                live.slots
+                    .iter()
+                    .filter(|slot| slot.activity.is_some())
+                    .count(),
+                2
+            );
+        }
+        sink.write_event(&record(BuildStatus::Failed, "failed"));
+        sink.write_event(&record(BuildStatus::Cancelled, "aborted"));
+        {
+            let live = state.lock().unwrap();
+            assert_eq!(live.fetch_progress.active(), 0);
+            assert!(live.slots.iter().all(|slot| slot.activity.is_none()));
+        }
+        for key in ["next-first", "next-second"] {
+            sink.write_event(&record(BuildStatus::Running, key));
+        }
+        let live = state.lock().unwrap();
+        assert_eq!(live.fetch_progress.active(), 2);
+        for key in ["next-first", "next-second"] {
+            assert!(
+                live.slots
+                    .iter()
+                    .any(|slot| { slot.activity == Some(ActivityKey::Source(key.to_string())) })
+            );
+        }
+    }
+
+    #[test]
     fn repository_metadata_uses_the_fetch_view_without_becoming_a_builder() {
         let sink = ProgressSink::live_hidden(PathBuf::from("/run"));
         sink.write_event(&live_run_record(
