@@ -411,13 +411,19 @@ impl RepositoryReader {
         hash: &str,
         media_type: &str,
         purpose: FetchPurpose,
-    ) -> Result<tempfile::NamedTempFile, RepositoryError> {
-        let temporary = self.inner.cache.create_temporary("content-")?;
+    ) -> Result<tempfile::TempPath, RepositoryError> {
+        // The transport opens the destination itself. Keep only the cleanup
+        // guard while waiting for a network permit and for batch publication.
+        let temporary = self
+            .inner
+            .cache
+            .create_temporary("content-")?
+            .into_temp_path();
         let result = self
             .fetch(FetchRequest {
                 purpose,
                 url: data_url_for(master, namespace, hash)?,
-                destination: temporary.path().to_path_buf(),
+                destination: temporary.to_path_buf(),
                 max_bytes: MAX_ENCODED_CONTENT_BYTES,
                 if_none_match: None,
                 progress: None,
@@ -585,8 +591,7 @@ impl RepositorySnapshot {
                 FetchPurpose::Object(hash),
             )
             .await?;
-        let encoded_path = encoded.path().to_path_buf();
-        let encoded_bytes = encoded.as_file().metadata()?.len();
+        let encoded_bytes = encoded.metadata()?.len();
         let destination = destination.to_path_buf();
         let permit = self
             .reader
@@ -598,7 +603,7 @@ impl RepositorySnapshot {
             .map_err(|_| RepositoryError::runtime("repository decoder semaphore is closed"))?;
         let kind = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            decode_object(&encoded_path, hash, &destination)
+            decode_object(&encoded, hash, &destination)
         })
         .await
         .map_err(|error| {
@@ -806,6 +811,82 @@ mod tests {
     use bobr_runtime::runtime_provider::RuntimeProvider;
     use bobr_store::Store;
     use ed25519_dalek::SigningKey;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn content_waiting_for_transport_or_publication_holds_no_descriptor() {
+        #[derive(Default)]
+        struct Transport(std::sync::OnceLock<PathBuf>);
+
+        #[async_trait::async_trait]
+        impl RepositoryTransport for Transport {
+            async fn fetch(&self, request: FetchRequest) -> Result<FetchResult, RepositoryError> {
+                self.0.set(request.destination.clone()).unwrap();
+                tokio::task::yield_now().await;
+                std::fs::write(request.destination, b"encoded")?;
+                Ok(FetchResult::Stored(crate::RepresentationMetadata {
+                    content_type: Some(FS_FILE_MEDIA_TYPE.into()),
+                    cache_control: Some("public, max-age=31536000, immutable".into()),
+                    ..Default::default()
+                }))
+            }
+        }
+
+        fn assert_closed(path: &Path) {
+            let path = path.canonicalize().unwrap();
+            assert!(
+                !std::fs::read_dir("/proc/self/fd").unwrap().any(|entry| {
+                    entry
+                        .unwrap()
+                        .path()
+                        .read_link()
+                        .is_ok_and(|target| target == path)
+                }),
+                "open descriptor for {}",
+                path.display()
+            );
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = Url::parse("https://data.example/").unwrap();
+        let signing = SigningKey::from_bytes(&[4; 32]);
+        let keys = TrustedKeys::new([(b"key".to_vec(), signing.verifying_key())]).unwrap();
+        let transport = Arc::new(Transport::default());
+        let reader = RepositoryReader::new(
+            base.join("master").unwrap(),
+            keys,
+            temp.path(),
+            transport.clone(),
+        )
+        .unwrap();
+        let slot = Slot {
+            serial: 1,
+            build: BuildIndexHash::digest(b"build"),
+            reuse: ReuseIndexHash::digest(b"reuse"),
+            object_list: ObjectListHash::digest(b"objects"),
+            file_list: FsFileListHash::digest(b"files"),
+            retain_until: None,
+        };
+        let master = Master::new(None, base, vec![slot]).unwrap();
+        let hash = FsFileHash::from_bytes([1; 32]);
+        let key = hash.to_string();
+        let fetch = reader.fetch_content(
+            &master,
+            "f",
+            &key,
+            FS_FILE_MEDIA_TYPE,
+            FetchPurpose::FsFile(hash),
+        );
+        tokio::pin!(fetch);
+        assert!(futures_util::poll!(&mut fetch).is_pending());
+        let path = transport.0.get().unwrap();
+        assert_closed(path);
+        let representation = FetchedFsFileRepresentation::new(hash, fetch.await.unwrap()).unwrap();
+        assert_eq!(representation.encoded_bytes(), 7);
+        assert_closed(path);
+        drop(representation);
+        assert!(!path.exists());
+    }
 
     #[tokio::test]
     async fn snapshot_looks_up_and_fetches_advertised_object() {

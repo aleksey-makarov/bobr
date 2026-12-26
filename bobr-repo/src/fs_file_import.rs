@@ -17,7 +17,7 @@ use std::path::PathBuf;
 /// inspect its identity and pass it to [`publish_fs_file_batch`].
 pub struct FetchedFsFileRepresentation {
     hash: FsFileHash,
-    encoded: tempfile::NamedTempFile,
+    encoded: tempfile::TempPath,
     encoded_bytes: u64,
 }
 
@@ -34,9 +34,9 @@ impl std::fmt::Debug for FetchedFsFileRepresentation {
 impl FetchedFsFileRepresentation {
     pub(crate) fn new(
         hash: FsFileHash,
-        encoded: tempfile::NamedTempFile,
+        encoded: tempfile::TempPath,
     ) -> Result<Self, RepositoryError> {
-        let encoded_bytes = encoded.as_file().metadata()?.len();
+        let encoded_bytes = encoded.metadata()?.len();
         Ok(Self {
             hash,
             encoded,
@@ -89,7 +89,7 @@ pub fn publish_fs_file_batch(
                     .iter()
                     .map(|representation| PublishFsFileInput {
                         hash: representation.hash.to_hex(),
-                        encoded: representation.encoded.path().to_path_buf(),
+                        encoded: representation.encoded.to_path_buf(),
                     })
                     .collect(),
             },
@@ -239,7 +239,8 @@ mod tests {
             fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).unwrap();
             let encoded = tempfile::NamedTempFile::new_in(temp.path()).unwrap();
             let hash = encode_fs_file(&source, Compression::Identity, encoded.path()).unwrap();
-            representations.push(FetchedFsFileRepresentation::new(hash, encoded).unwrap());
+            representations
+                .push(FetchedFsFileRepresentation::new(hash, encoded.into_temp_path()).unwrap());
         }
 
         let runtime = RuntimeProvider::host();
@@ -264,7 +265,8 @@ mod tests {
         let encoded = tempfile::NamedTempFile::new_in(temp.path()).unwrap();
         fs::write(encoded.path(), b"not CBOR").unwrap();
         let hash = "11".repeat(32).parse().unwrap();
-        let representations = [FetchedFsFileRepresentation::new(hash, encoded).unwrap()];
+        let representations =
+            [FetchedFsFileRepresentation::new(hash, encoded.into_temp_path()).unwrap()];
 
         let error =
             publish_fs_file_batch(&RuntimeProvider::host(), &store, &representations).unwrap_err();
