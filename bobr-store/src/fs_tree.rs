@@ -1696,6 +1696,71 @@ fn create_fs_file_shard_dir(object_path: &Path) -> Result<(), StoreError> {
     };
     create_dir_all(shard_dir, "fs-files shard directory")
 }
+
+fn link_error(src: &Path, dst: &Path, error: io::Error) -> StoreError {
+    map_io(
+        dst,
+        &format!("hardlink fs-tree file from '{}'", src.display()),
+        error,
+    )
+}
+
+// Only the EMLINK path takes a lock. Lock the inode at this hash, never two
+// at once. A waiter may hold the old generation after a rename, so retry
+// the canonical path first and never replace a generation we didn't lock.
+fn link_after_emlink(src: &Path, dst: &Path, hash: FsFileHash) -> Result<(), StoreError> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(src)
+        .map_err(|error| map_io(src, "open saturated fs-file", error))?;
+    file.lock()
+        .map_err(|error| map_io(src, "lock saturated fs-file", error))?;
+    let error = match fs::hard_link(src, dst) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.raw_os_error() == Some(libc::EMLINK) => error,
+        Err(error) => return Err(link_error(src, dst, error)),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|error| map_io(src, "inspect locked fs-file", error))?;
+    let current =
+        fs::symlink_metadata(src).map_err(|error| map_io(src, "inspect fs-file", error))?;
+    if (meta.dev(), meta.ino()) != (current.dev(), current.ino()) {
+        return Err(link_error(src, dst, error));
+    }
+
+    replace_fs_file(src, hash, &mut file, &meta)?;
+    fs::hard_link(src, dst).map_err(|error| link_error(src, dst, error))
+}
+
+fn replace_fs_file(
+    src: &Path,
+    hash: FsFileHash,
+    file: &mut fs::File,
+    meta: &fs::Metadata,
+) -> Result<(), StoreError> {
+    let mut tmp = tempfile::NamedTempFile::new_in(src.parent().expect("fs-file shard"))
+        .map_err(|error| map_io(src, "create replacement fs-file", error))?;
+    io::copy(file, tmp.as_file_mut())
+        .map_err(|error| map_io(src, "copy saturated fs-file", error))?;
+    let tmp = tmp.into_temp_path();
+    normalize_fs_file_metadata(&tmp, meta.uid(), meta.gid(), meta.mode() & 0o7777)?;
+    let actual = hash_fs_file_path(&tmp)?;
+    if actual != hash {
+        return Err(StoreError::InvalidData(format!(
+            "replacement for fs-file '{hash}' has hash '{actual}'"
+        )));
+    }
+    // Reading back the copy may have advanced atime.
+    set_canonical_times(&tmp)?;
+    tmp.persist(src)
+        .map_err(|error| map_io(src, "replace saturated fs-file", error.error))?;
+    Ok(())
+}
+
 // Creates each manifest entry under `output_root` with a plain `join` (no
 // `O_NOFOLLOW`). This is safe against symlink escape only because the manifest
 // is validated: `validate_entries` requires every entry's parent to be a
@@ -1718,13 +1783,13 @@ fn materialize_into_existing_root(
             FsTreeEntry::File { path, hash } => {
                 let src = fs_file_path(fs_files_root, *hash)?;
                 let dst = output_root.join(path);
-                fs::hard_link(&src, &dst).map_err(|error| {
-                    map_io(
-                        &dst,
-                        &format!("hardlink fs-tree file from '{}'", src.display()),
-                        error,
-                    )
-                })?;
+                match fs::hard_link(&src, &dst) {
+                    Ok(()) => {}
+                    Err(error) if error.raw_os_error() == Some(libc::EMLINK) => {
+                        link_after_emlink(&src, &dst, *hash)?;
+                    }
+                    Err(error) => return Err(link_error(&src, &dst, error)),
+                }
             }
             FsTreeEntry::Symlink {
                 path,
@@ -3365,6 +3430,83 @@ mod tests {
         });
 
         assert!(serde_json::from_value::<FsTreeInstall>(value).is_err());
+    }
+
+    #[test]
+    fn emlink_retry_reuses_available_inode_and_propagates_other_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("file");
+        let dst = temp.path().join("link");
+        fs::write(&src, b"payload").unwrap();
+        let hash = hash_fs_file_path(&src).unwrap();
+        let original = fs::metadata(&src).unwrap().ino();
+
+        // Another writer may already have rotated the file while we waited.
+        link_after_emlink(&src, &dst, hash).unwrap();
+        assert_eq!(fs::metadata(&dst).unwrap().ino(), original);
+        assert!(link_after_emlink(&src, &dst, hash).is_err());
+        assert_eq!(fs::metadata(&src).unwrap().ino(), original);
+    }
+
+    #[test]
+    fn rotation_checks_identity_before_replacing_a_saturated_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("file");
+        fs::write(&src, b"nonempty").unwrap();
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o4751)).unwrap();
+        let expected = hash_fs_file_path(&src).unwrap();
+        let before = fs::metadata(&src).unwrap();
+        let replace = |key| replace_fs_file(&src, key, &mut fs::File::open(&src).unwrap(), &before);
+        assert!(matches!(
+            replace(other_hash()),
+            Err(StoreError::InvalidData(_))
+        ));
+        assert_eq!(fs::metadata(&src).unwrap().ino(), before.ino());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+        replace(expected).unwrap();
+        let after = fs::metadata(&src).unwrap();
+        assert_ne!(after.ino(), before.ino());
+        assert_eq!(after.mode(), before.mode());
+        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+        assert_eq!(after.mtime(), bobr_core::CANONICAL_TIMESTAMP);
+        assert_eq!(after.atime(), after.mtime());
+        assert_eq!(hash_fs_file_path(&src).unwrap(), expected);
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires a filesystem with a hardlink limit below 65,001 (e.g. ext4)"]
+    fn materialize_crosses_real_link_limit_within_one_tree() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = crate::Store::create(temp.path()).unwrap();
+        let key = import_scanned_manifest(&store, temp.path(), "old", b"payload");
+        let tree = store.fs_tree();
+        let old = tree
+            .ensure_materialized_root(None, key)
+            .unwrap()
+            .join("file");
+        let before = fs::metadata(&old).unwrap();
+        let hash = hash_fs_file_path(&old).unwrap();
+        let src = tree.fs_file_path(hash).unwrap();
+
+        // More paths than a single ext4 inode can hold, all with one hash.
+        let mut entries = vec![FsTreeEntry::directory(
+            "",
+            before.uid(),
+            before.gid(),
+            0o755,
+        )];
+        entries.extend((0..65_001).map(|i| FsTreeEntry::file(format!("{i:05}"), hash)));
+        let staged = temp.path().join("manifest");
+        manifest(entries).write_canonical(&staged).unwrap();
+        let key = crate::import_object(&store, &staged).unwrap();
+        let out = tree.ensure_materialized_root(None, key).unwrap();
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 65_001);
+        assert_ne!(fs::metadata(&src).unwrap().ino(), before.ino());
+        assert_eq!(fs::metadata(&old).unwrap().ino(), before.ino());
+        for path in [old, src, out.join("00000"), out.join("65000")] {
+            assert_eq!(hash_fs_file_path(&path).unwrap(), hash);
+        }
     }
 
     #[test]
