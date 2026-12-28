@@ -18,12 +18,15 @@ contents live separately as content-addressed **fs-files**, shared across trees.
 A complete fs-tree requires both its manifest and all referenced fs-files; the
 manifest alone is not sufficient to materialize it.
 
-Assembling a real directory from a manifest is fast and space-cheap — identical
-files are hard-linked into place, sharing one inode — at the cost of one firm
-rule: such a filesystem is mounted read-only, since writing a shared file would
-change every tree that references it. Sandboxed builds can write through a
-separate overlay without changing the read-only lower tree. An fs-tree is
-immutable.
+Hard links are a storage optimization. When a file reaches the filesystem's
+link limit during materialization, `bobr` atomically replaces its name in
+`fs-files/` with a verified copy. Existing links keep the original inode.
+Paths with the same fs-file hash need not share an inode, even within one
+tree. Consumers must not rely on inode identity or link counts.
+
+An fs-tree is immutable and mounted read-only: writing a shared file would
+change every tree linked to that inode. Sandboxed builds can write through
+a separate overlay without changing the read-only lower tree.
 
 The manifest lists one entry per path:
 
