@@ -337,12 +337,41 @@ A dependency-aware synthetic recipe carries `deps = { build = [...], runtime =
   the build environment as a `TreeMerge` of `base_filesystem` with the **runtime
   closure** of a default toolchain plus these build deps, and injects it as the
   build sandbox's `_rootfs` input.
-- **`runtime`** — packages this one needs at run time. They form the package's
-  own runtime closure, which is followed transitively wherever the package
-  appears in another recipe's `build` or `runtime` list.
+- **`runtime`** — a list of packages needed at run time, such as a library
+  referenced by an ELF binary.
+- **`runtime_justified`** (optional, defaults to `[]`) — direct runtime
+  dependencies that static checks cannot establish, with a reason for each.
 
-So a recipe declares what a package needs, and the root filesystem to build it in
-is assembled automatically from the runtime closures of its build dependencies.
+For example, a program that invokes an external tool by name can declare:
+
+```nickel
+deps = {
+  build = [],
+  runtime = [pkgs.c_runtime],
+  runtime_justified = [
+    { package = pkgs.grep, reason = "The installed helper runs grep to filter the probe output." },
+  ],
+},
+```
+
+Declare each direct runtime dependency **once** across the two lists. Use the
+final `pkgs` attribute, not a versioned name: overlays and version updates then
+select the package and its audit identity together. A reason must be a nonblank
+string. Describe the actual use (for example, a plugin loaded by name), not
+just the absence of static evidence.
+
+Both lists contribute equally to the transitive runtime closure, including
+when the package is used as a build dependency. Use `recipe.runtime_deps node`
+to read all direct packages. It returns ordinary entries first, then justified
+ones, in declaration order. The merged root filesystem uses name order, so
+moving a dependency between lists can renumber checker inputs but does not
+change the package or image. Only the aggregate audit receives the reasons.
+
+`test_runtime_closures` rejects unobserved edges and edges already supplied
+through another dependency unless justified. If static evidence now confirms
+an edge, move it back to `runtime`. Remove dependencies that are no longer
+needed. A justification never suppresses a missing library, broken symlink,
+or other closure error.
 
 ## Split outputs
 
