@@ -171,6 +171,55 @@ already cached under the declared hash can be reused without rereading its
 origin. See [Compile a local program](./GETTING_STARTED.md#compile-a-local-program)
 for an external-source example.
 
+## Checking upstream releases
+
+From a trusted `bobr-recipes` checkout, run either command:
+
+```sh
+bin/bobr-check-updates
+bin/bobr-check-updates --json
+```
+
+The first prints changes, errors, and totals. The second returns a JSON object
+with one entry per public `Source`, keyed by package-set attribute (for example,
+`python_six_src`). Neither command edits recipes, updates hashes, or runs a
+build. You need Python 3.11+, Nickel (see `.nickel-version` in the checkout),
+and [nvchecker](https://nvchecker.readthedocs.io/en/latest/usage.html)
+on your `PATH` (tested with nvchecker 2.22). Git tag checks also need Git.
+
+To opt in, add a native `nvchecker` entry alongside the string `version` on
+the public source recipe, not on its consumers. For example, in
+`pkgs/python/python-six.ncl`:
+
+```nickel
+nvchecker = {
+  source = "pypi",
+  pypi = "six",
+},
+```
+
+The entry requires a string `source`. Choose a feed and filters that select
+the latest stable release across major versions unless the package needs a
+documented restriction. For example, set `use_latest_release = true` for
+GitHub releases; a bare GitHub entry tracks commits. The checker accepts
+`pypi`, `cratesio`, `regex`, `github`, `gitlab`, and HTTPS `git` tag checks.
+It rejects command entries, inline tokens, and Git commit mode. Never put
+secrets in recipes.
+
+Nickel reads the [base package set](#the-package-set) without overlays and
+exports one TOML configuration and the recipes' current versions. The checker
+runs nvchecker once in a temporary directory. It needs no Bobr binary, store,
+or saved history. The metadata stays out of build requests.
+
+- `current`: the candidate and recipe version strings match.
+- `changed`: the strings differ. The candidate may be older.
+- `unknown`: no version was returned. See `reason`; other results are kept.
+- `unmanaged`: no entry was configured, so no check was requested.
+
+The exit code is 0 for no changes, 1 for changes, or 2 for any unknown
+result or fatal error, even if changes were found. Fatal configuration or
+tool errors go to stderr instead of producing a partial report.
+
 ## Overlays
 
 An **overlay** is a function `fun final => fun prev => patch`, where `prev` is
